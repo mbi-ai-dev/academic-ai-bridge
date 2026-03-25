@@ -1,0 +1,129 @@
+# Bridge to Academic AI
+
+A lightweight proxy that lets any [OpenAI-compatible](https://platform.openai.com/docs/api-reference/chat) tool — such as [OpenCode](https://opencode.ai) or [OpenWebUI](https://openwebui.com/) — use the OEAW institutional AI service without modification.
+
+**Service URL:** `https://acad-ai-bridge-blau.1251000.xyz`
+
+**Authors:**
+
+- [Dietrich Liko](mailto:Dietrich.Liko@oeaw.ac.at) — Marietta Blau Institute, Austrian Academy of Sciences
+- Claude (Anthropic) — AI pair-programming assistant
+
+
+---
+
+## Table of Contents
+
+- [Bridge to Academic AI](#bridge-to-academic-ai)
+  - [Table of Contents](#table-of-contents)
+  - [Authentication](#authentication)
+  - [API](#api)
+    - [`POST /v1/chat/completions`](#post-v1chatcompletions)
+      - [Request](#request)
+      - [Response](#response)
+  - [Connecting a client](#connecting-a-client)
+    - [OpenCode](#opencode)
+    - [OpenWebUI](#openwebui)
+    - [curl](#curl)
+
+---
+
+## Authentication
+
+There are **no shared server credentials**. Every request must carry your own Academic AI credentials as HTTP headers:
+
+```http
+X-Client-ID:     <your-academic-ai-client-id>
+X-Client-Secret: <your-academic-ai-client-secret>
+```
+
+The bridge forwards these unchanged to the OEAW academic-ai API and never stores them.
+
+---
+
+## API
+
+Interactive API docs (Swagger UI) are available at:
+**`https://acad-ai-bridge-blau.1251000.xyz/docs`**
+
+### `POST /v1/chat/completions`
+
+Drop-in replacement for the [OpenAI Chat Completions endpoint](https://platform.openai.com/docs/api-reference/chat/create).
+
+#### Request
+
+```http
+POST /v1/chat/completions
+Host: acad-ai-bridge-blau.1251000.xyz
+X-Client-ID:     <your-mbi-client-id>
+X-Client-Secret: <your-mbi-client-secret>
+Content-Type:    application/json
+
+{
+  "model": "gpt-4o",
+  "messages": [
+    { "role": "user", "content": "Hello!" }
+  ],
+  "temperature": 0.7
+}
+```
+
+#### Response
+
+```json
+{
+  "choices": [
+    {
+      "message": { "role": "assistant", "content": "Hello! How can I help?" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": { "prompt_tokens": 9, "completion_tokens": 12, "total_tokens": 21 }
+}
+```
+
+---
+
+## Connecting a client
+
+### OpenCode
+
+Add the following to your `~/.config/opencode/config.json`:
+
+```json
+{
+  "providers": {
+    "openai": {
+      "api_base": "https://acad-ai-bridge-blau.1251000.xyz/v1",
+      "default_headers": {
+        "X-Client-ID": "<your-mbi-client-id>",
+        "X-Client-Secret": "<your-mbi-client-secret>"
+      }
+    }
+  }
+}
+```
+
+### OpenWebUI
+
+1. Go to **Settings → Connections → OpenAI API**.
+2. Set the base URL to `https://acad-ai-bridge-blau.1251000.xyz/v1`.
+3. Add custom headers `X-Client-ID` and `X-Client-Secret` with your credentials.
+
+### curl
+
+```bash
+curl https://acad-ai-bridge-blau.1251000.xyz/v1/chat/completions \
+  -H "X-Client-ID: <your-mbi-client-id>" \
+  -H "X-Client-Secret: <your-mbi-client-secret>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-4o",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'
+```
+
+---
+
+> For how the bridge works internally see [ARCHITECTURE.md](ARCHITECTURE.md).
+> For local development, deployment, and releasing see [DEVELOPMENT.md](DEVELOPMENT.md).

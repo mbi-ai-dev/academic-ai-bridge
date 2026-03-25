@@ -1,0 +1,63 @@
+# quadlet/academic-ai-bridge.container
+#
+# Podman Quadlet unit for the Academic AI Bridge.
+#
+# Installation (rootless, per-user):
+#   mkdir -p ~/.config/containers/systemd/
+#   cp quadlet/academic-ai-bridge.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user start academic-ai-bridge.service
+#
+# The generated systemd unit name is:  academic-ai-bridge.service
+#
+# Useful commands:
+#   systemctl --user status academic-ai-bridge.service
+#   journalctl --user -u academic-ai-bridge.service -f
+#   systemctl --user stop academic-ai-bridge.service
+
+[Unit]
+Description=Academic AI Bridge
+# Start after the network is online (relevant for system-level installs)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
+
+# Upstream LLM API endpoint — override here if the URL ever changes
+Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
+
+# Bind only to localhost — Cloudflare Tunnel connects to this port locally
+PublishPort=127.0.0.1:5001:5001
+
+# Pull the latest image on every service start
+Pull=newer
+
+# Run as the current user inside the container (rootless default)
+# Remove these two lines for a system-level (root) install
+UserNS=keep-id
+User=1000
+
+# Resource limits
+Memory=256m
+
+# Drop all capabilities — the bridge needs none
+DropCapability=all
+
+# Read-only root filesystem — the bridge writes nothing to disk
+ReadOnly=true
+
+# Mount a tmpfs for uvicorn's tmp files
+Tmpfs=/tmp
+
+[Service]
+# Restart on failure with a back-off cap of 5 minutes
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+
+[Install]
+WantedBy=default.target
+
+[Install]
+WantedBy=default.target
