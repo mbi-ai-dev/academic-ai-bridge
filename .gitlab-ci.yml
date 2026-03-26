@@ -1,3 +1,11 @@
+workflow:
+  rules:
+    # Skip the branch pipeline for release commits: the tag pipeline that is
+    # created atomically at the same time already runs all jobs.
+    - if: $CI_COMMIT_BRANCH && $CI_COMMIT_MESSAGE =~ /^chore\(release\):/
+      when: never
+    - when: always
+
 stages:
   - lint
   - test
