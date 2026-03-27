@@ -102,7 +102,7 @@ publish-image:
       fi
 
       CACHE_ARGS="
-        --from registry.cern.ch/docker.io/python:3.11-slim
+        --build-context python:3.11-slim=docker://registry.cern.ch/docker.io/python:3.11-slim
         --build-context ghcr.io/astral-sh/uv:latest=docker://registry.cern.ch/ghcr.io/astral-sh/uv:latest
         --cache-from $IMAGE
       "
