@@ -17,13 +17,18 @@ ENV UV_COMPILE_BYTECODE=1
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Copy source and install project (regular install)
+
+# Copy source and build wheel
 COPY . .
-RUN uv sync --frozen --no-dev
+RUN uv build --wheel --out-dir dist
+
+# Install the built wheel (non-editable)
+RUN uv pip install --system dist/*.whl
 
 # --- Stage 2: Runtime ---
 FROM python:3.12-slim AS runtime
 WORKDIR /app
+
 
 
 # Copy only the venv to /app (source code is already in site-packages)
