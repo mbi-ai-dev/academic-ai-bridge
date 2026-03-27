@@ -1,22 +1,23 @@
 # --- Stage 1: Build ---
 # Start from the Python image so we have a shell and Python
+
+# --- Stage 1: Build ---
 FROM python:3.12-slim AS build
 
 # Copy the uv binary from the uv image context
-# (This works perfectly with your --build-context CLI flags)
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-WORKDIR /build
+WORKDIR /app
 
-# Configure uv
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+# Configure uv to use /app/venv
+ENV UV_PROJECT_ENVIRONMENT=/app/venv
 ENV UV_COMPILE_BYTECODE=1
 
 # Copy and sync dependencies
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Copy source and install project
+# Copy source and install project (regular install)
 COPY . .
 RUN uv sync --frozen --no-dev
 
@@ -24,10 +25,11 @@ RUN uv sync --frozen --no-dev
 FROM python:3.12-slim AS runtime
 WORKDIR /app
 
-COPY --from=build /opt/venv /opt/venv
-COPY src/ /app/src/
 
-ENV PATH="/opt/venv/bin:$PATH"
+# Copy only the venv to /app (source code is already in site-packages)
+COPY --from=build /app/venv /app/venv
+
+ENV PATH="/app/venv/bin:$PATH"
 EXPOSE 5001
 
 CMD ["bridge"]
