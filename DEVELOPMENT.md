@@ -4,7 +4,7 @@
 
 | Tool | Version |
 | --- | --- |
-| Python | ≥ 3.11 |
+| Python | ≥ 3.12 |
 | [uv](https://docs.astral.sh/uv) | latest |
 | [pre-commit](https://pre-commit.com) | latest |
 | [git-cliff](https://git-cliff.org) | latest (release workflow only) |
