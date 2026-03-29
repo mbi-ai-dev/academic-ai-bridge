@@ -27,6 +27,9 @@ Image=registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
 # Upstream LLM API endpoint — override here if the URL ever changes
 Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
 
+# Optional bearer token gate — uncomment and set to restrict access to this bridge instance
+# Environment=ACADEMIC_BRIDGE_API_KEY=<your-secret-token>
+
 # Bind only to localhost — Cloudflare Tunnel connects to this port locally
 PublishPort=127.0.0.1:5001:5001
 
@@ -50,14 +53,18 @@ ReadOnly=true
 # Mount a tmpfs for uvicorn's tmp files
 Tmpfs=/tmp
 
+# Health check — poll the /health endpoint using the bundled Python interpreter
+HealthCmd=python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')"
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
+
 [Service]
 # Restart on failure with a back-off cap of 5 minutes
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=30s
-
-[Install]
-WantedBy=default.target
 
 [Install]
 WantedBy=default.target

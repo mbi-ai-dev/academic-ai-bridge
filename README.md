@@ -30,14 +30,30 @@ A lightweight proxy that lets any [OpenAI-compatible](https://platform.openai.co
 
 ## Authentication
 
-There are **no shared server credentials**. Every request must carry your own Academic AI credentials as HTTP headers:
+Requests require two layers of credentials:
+
+### 1. Bridge access token (bearer token)
+
+When the bridge is deployed with `ACADEMIC_BRIDGE_API_KEY` set, every request must include a bearer token:
+
+```http
+Authorization: Bearer <bridge-api-key>
+```
+
+This token is issued by the bridge operator (e.g. the CERN deployment admin) and controls who may use the service. Without it, the request is rejected with `401` before reaching the upstream API.
+
+If `ACADEMIC_BRIDGE_API_KEY` is not set, this check is skipped (useful for local development).
+
+### 2. Academic AI credentials (custom headers)
+
+Every request must also carry your personal OEAW/Academic AI credentials:
 
 ```http
 X-Client-ID:     <your-academic-ai-client-id>
 X-Client-Secret: <your-academic-ai-client-secret>
 ```
 
-The bridge forwards these unchanged to the OEAW academic-ai API and never stores them.
+The bridge forwards these unchanged to the upstream API and never stores them.
 
 ---
 
@@ -55,6 +71,7 @@ Drop-in replacement for the [OpenAI Chat Completions endpoint](https://platform.
 ```http
 POST /v1/chat/completions
 Host: acad-ai-bridge-blau.1251000.xyz
+Authorization:   Bearer <bridge-api-key>
 X-Client-ID:     <your-mbi-client-id>
 X-Client-Secret: <your-mbi-client-secret>
 Content-Type:    application/json
@@ -95,6 +112,7 @@ Add the following to your `~/.config/opencode/config.json`:
   "providers": {
     "openai": {
       "api_base": "https://acad-ai-bridge-blau.1251000.xyz/v1",
+      "api_key": "<bridge-api-key>",
       "default_headers": {
         "X-Client-ID": "<your-mbi-client-id>",
         "X-Client-Secret": "<your-mbi-client-secret>"
@@ -108,12 +126,14 @@ Add the following to your `~/.config/opencode/config.json`:
 
 1. Go to **Settings → Connections → OpenAI API**.
 2. Set the base URL to `https://acad-ai-bridge-blau.1251000.xyz/v1`.
-3. Add custom headers `X-Client-ID` and `X-Client-Secret` with your credentials.
+3. Set the **API Key** field to `<bridge-api-key>` (sent as `Authorization: Bearer ...`).
+4. Add custom headers `X-Client-ID` and `X-Client-Secret` with your credentials.
 
 ### curl
 
 ```bash
 curl https://acad-ai-bridge-blau.1251000.xyz/v1/chat/completions \
+  -H "Authorization: Bearer <bridge-api-key>" \
   -H "X-Client-ID: <your-mbi-client-id>" \
   -H "X-Client-Secret: <your-mbi-client-secret>" \
   -H "Content-Type: application/json" \
@@ -127,3 +147,4 @@ curl https://acad-ai-bridge-blau.1251000.xyz/v1/chat/completions \
 
 > For how the bridge works internally see [ARCHITECTURE.md](ARCHITECTURE.md).
 > For local development, deployment, and releasing see [DEVELOPMENT.md](DEVELOPMENT.md).
+> For deploying on CERN's PaaS (OKD4) see [cern-paas/README.md](cern-paas/README.md).

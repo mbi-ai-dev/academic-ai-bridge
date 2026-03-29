@@ -1,0 +1,72 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: academic-ai-bridge
+  labels:
+    app: academic-ai-bridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: academic-ai-bridge
+  template:
+    metadata:
+      labels:
+        app: academic-ai-bridge
+    spec:
+      containers:
+        - name: bridge
+          image: registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 5001
+              protocol: TCP
+          env:
+            - name: ACADEMIC_BRIDGE_TARGET_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: academic-ai-bridge
+                  key: target_url
+            - name: ACADEMIC_BRIDGE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: academic-ai-bridge
+                  key: api_key
+                  optional: true
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              memory: 64Mi
+              cpu: 50m
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true          # OpenShift assigns the UID via SCC
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5001
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5001
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
