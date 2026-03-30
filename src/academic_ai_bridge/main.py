@@ -6,6 +6,7 @@ import os
 import time
 import httpx
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Annotated, List, Optional
 
@@ -30,12 +31,11 @@ log = logging.getLogger("academic_ai_bridge")
 
 app = FastAPI(title="Academic AI Bridge")
 
-# Upstream endpoint — override via ACADEMIC_BRIDGE_TARGET_URL
-_DEFAULT_TARGET_URL = (
-    "https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io"
-    "/api/v1/llm/chat"
-)
-TARGET_URL = os.getenv("ACADEMIC_BRIDGE_TARGET_URL", _DEFAULT_TARGET_URL)
+# Upstream endpoints — override via env vars
+_DEFAULT_BASE_URL = "https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io"
+_BASE_URL = os.getenv("ACADEMIC_BRIDGE_BASE_URL", _DEFAULT_BASE_URL)
+TARGET_URL = os.getenv("ACADEMIC_BRIDGE_TARGET_URL", f"{_BASE_URL}/api/v1/llm/chat")
+MODELS_URL = os.getenv("ACADEMIC_BRIDGE_MODELS_URL", f"{_BASE_URL}/api/v1/llm/models")
 
 # Optional bearer token gate — set ACADEMIC_BRIDGE_API_KEY to enable
 API_KEY = os.getenv("ACADEMIC_BRIDGE_API_KEY", "")
@@ -50,11 +50,55 @@ class ChatCompletionRequest(BaseModel):
     model: str
     messages: List[Message]
     temperature: Optional[float] = 0.7
+    stream: Optional[bool] = False
 
 
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/v1/models")
+async def list_models(
+    x_client_id: Annotated[str, Header(description="MBI/OEAW Client ID")],
+    x_client_secret: Annotated[str, Header(description="MBI/OEAW Client Secret")],
+    authorization: Annotated[Optional[str], Header(description="Bearer token")] = None,
+):
+    """Fetch available models from the upstream API and return in OpenAI-compatible format."""
+    if API_KEY:
+        token = authorization.removeprefix("Bearer ") if authorization else ""
+        if token != API_KEY:
+            raise HTTPException(
+                status_code=401, detail="Invalid or missing bearer token"
+            )
+
+    headers = {
+        "X-Client-ID": x_client_id,
+        "X-Client-Secret": x_client_secret,
+    }
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(MODELS_URL, headers=headers, timeout=30.0)
+            response.raise_for_status()
+            upstream = response.json()
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(
+                status_code=e.response.status_code,
+                detail=f"University API error: {e.response.text}",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    models = [
+        {
+            "id": m["modelName"],
+            "object": "model",
+            "created": 1699000000,
+            "owned_by": "bridge",
+        }
+        for m in upstream.get("data", [])
+    ]
+    return {"object": "list", "data": models}
 
 
 @app.post("/v1/chat/completions")
@@ -99,33 +143,6 @@ async def proxy_chat(
             response.raise_for_status()
             uni_data = response.json()
             duration_ms = round((time.monotonic() - t0) * 1000)
-
-            result = {
-                "choices": [
-                    {
-                        "message": {
-                            "role": "assistant",
-                            "content": uni_data["data"]["content"],
-                        },
-                        "finish_reason": uni_data["data"].get("finishReason", "stop"),
-                    }
-                ],
-                "usage": uni_data["data"].get("usage", {}),
-            }
-            log.info(
-                "chat_request",
-                {
-                    "event": "chat_request",
-                    "client_id": x_client_id,
-                    "model": request.model,
-                    "message_count": len(request.messages),
-                    "finish_reason": uni_data["data"].get("finishReason", "stop"),
-                    "usage": uni_data["data"].get("usage", {}),
-                    "duration_ms": duration_ms,
-                    "status": "ok",
-                },
-            )
-            return result
         except httpx.HTTPStatusError as e:
             duration_ms = round((time.monotonic() - t0) * 1000)
             log.warning(
@@ -159,6 +176,62 @@ async def proxy_chat(
                 },
             )
             raise HTTPException(status_code=500, detail=str(e))
+
+    raw_usage = uni_data["data"].get("usage", {})
+    usage = {
+        "prompt_tokens": raw_usage.get("promptTokens", 0),
+        "completion_tokens": raw_usage.get("completionTokens", 0),
+        "total_tokens": raw_usage.get("totalTokens", 0),
+    }
+    content = uni_data["data"]["content"]
+    finish_reason = uni_data["data"].get("finishReason", "stop")
+
+    log.info(
+        "chat_request",
+        {
+            "event": "chat_request",
+            "client_id": x_client_id,
+            "model": request.model,
+            "message_count": len(request.messages),
+            "finish_reason": finish_reason,
+            "usage": raw_usage,
+            "duration_ms": duration_ms,
+            "status": "ok",
+            "stream": request.stream,
+        },
+    )
+
+    if request.stream:
+
+        async def sse():
+            chunk = {
+                "object": "chat.completion.chunk",
+                "model": request.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": content},
+                        "finish_reason": finish_reason,
+                    }
+                ],
+            }
+            yield f"data: {json.dumps(chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(sse(), media_type="text/event-stream")
+
+    return {
+        "object": "chat.completion",
+        "model": request.model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": finish_reason,
+            }
+        ],
+        "usage": usage,
+    }
 
 
 def run() -> None:
