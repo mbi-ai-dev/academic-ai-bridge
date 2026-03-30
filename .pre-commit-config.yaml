@@ -17,16 +17,14 @@ repos:
         args: ["--fix"]
       - id: ruff-format
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.19.1
+  - repo: local
     hooks:
       - id: mypy
+        name: mypy
+        entry: .venv/bin/mypy
+        language: system
+        types: [python]
         args: [--config-file, pyproject.toml]
-        additional_dependencies:
-          - fastapi
-          - httpx
-          - uvicorn
-          - respx
 
   - repo: https://github.com/commitizen-tools/commitizen
     rev: v4.13.9

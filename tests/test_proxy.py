@@ -45,7 +45,7 @@ UNIVERSITY_RESPONSE = {
     "data": {
         "content": "Hi there!",
         "finishReason": "stop",
-        "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        "usage": {"promptTokens": 191, "completionTokens": 5, "totalTokens": 196},
     }
 }
 
@@ -71,9 +71,9 @@ def test_happy_path_maps_schema():
     }
     assert body["choices"][0]["finish_reason"] == "stop"
     assert body["usage"] == {
-        "prompt_tokens": 5,
-        "completion_tokens": 3,
-        "total_tokens": 8,
+        "prompt_tokens": 191,
+        "completion_tokens": 5,
+        "total_tokens": 196,
     }
 
 
@@ -94,7 +94,11 @@ def test_missing_optional_fields_use_defaults():
     assert resp.status_code == 200
     body = resp.json()
     assert body["choices"][0]["finish_reason"] == "stop"
-    assert body["usage"] == {}
+    assert body["usage"] == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
