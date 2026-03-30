@@ -127,7 +127,14 @@ Add the following to your `~/.config/opencode/config.json`:
 1. Go to **Settings → Connections → OpenAI API**.
 2. Set the base URL to `https://acad-ai-bridge-blau.1251000.xyz/v1`.
 3. Set the **API Key** field to `<bridge-api-key>` (sent as `Authorization: Bearer ...`).
-4. Add custom headers `X-Client-ID` and `X-Client-Secret` with your credentials.
+4. In the **Request Headers** field paste:
+
+```json
+{
+  "X-Client-ID": "<your-mbi-client-id>",
+  "X-Client-Secret": "<your-mbi-client-secret>"
+}
+```
 
 ### curl
 

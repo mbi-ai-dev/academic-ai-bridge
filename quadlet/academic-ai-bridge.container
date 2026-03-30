@@ -36,6 +36,9 @@ PublishPort=127.0.0.1:5001:5001
 # Pull the latest image on every service start
 Pull=newer
 
+# Enable podman auto-update (run: systemctl --user enable --now podman-auto-update.timer)
+AutoUpdate=registry
+
 # Run as the current user inside the container (rootless default)
 # Remove these two lines for a system-level (root) install
 UserNS=keep-id

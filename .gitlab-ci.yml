@@ -93,7 +93,9 @@ check-registry-credentials:
         echo "Define them as group- or project-level CI/CD variables in GitLab."
         exit 1
       fi
-      echo "HARBOR_USER and HARBOR_TOKEN are present."
+      echo "HARBOR_USER: '$HARBOR_USER'"
+      echo "HARBOR_TOKEN length: ${#HARBOR_TOKEN} chars"
+      printf '%s' "$HARBOR_TOKEN" | cat -A | tail -3  # show last chars / hidden whitespace
 
 publish-image:
   stage: publish

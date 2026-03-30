@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import time
+import uuid
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -202,20 +203,39 @@ async def proxy_chat(
     )
 
     if request.stream:
+        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
 
         async def sse():
-            chunk = {
-                "object": "chat.completion.chunk",
-                "model": request.model,
-                "choices": [
+            # Chunk 1: role + content, finish_reason must be null
+            yield "data: {}\n\n".format(
+                json.dumps(
                     {
-                        "index": 0,
-                        "delta": {"role": "assistant", "content": content},
-                        "finish_reason": finish_reason,
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "model": request.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": content},
+                                "finish_reason": None,
+                            }
+                        ],
                     }
-                ],
-            }
-            yield f"data: {json.dumps(chunk)}\n\n"
+                )
+            )
+            # Chunk 2: empty delta carrying the finish_reason
+            yield "data: {}\n\n".format(
+                json.dumps(
+                    {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "model": request.model,
+                        "choices": [
+                            {"index": 0, "delta": {}, "finish_reason": finish_reason}
+                        ],
+                    }
+                )
+            )
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(sse(), media_type="text/event-stream")
