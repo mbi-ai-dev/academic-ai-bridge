@@ -77,9 +77,29 @@ build-package:
 
 # ── Publish ───────────────────────────────────────────────────────────────────
 
+check-registry-credentials:
+  stage: publish
+  image: registry.cern.ch/docker.io/alpine:latest
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+  script:
+    - |
+      MISSING=""
+      [ -z "$HARBOR_USER" ]  && MISSING="$MISSING HARBOR_USER"
+      [ -z "$HARBOR_TOKEN" ] && MISSING="$MISSING HARBOR_TOKEN"
+      if [ -n "$MISSING" ]; then
+        echo "ERROR: required CI variables are not set:$MISSING"
+        echo "Define them as group- or project-level CI/CD variables in GitLab."
+        exit 1
+      fi
+      echo "HARBOR_USER and HARBOR_TOKEN are present."
+
 publish-image:
   stage: publish
   image: registry.cern.ch/quay.io/buildah/stable
+  needs:
+    - job: check-registry-credentials
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
