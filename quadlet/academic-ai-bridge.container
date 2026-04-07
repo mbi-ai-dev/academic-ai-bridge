@@ -25,10 +25,13 @@ Wants=network-online.target
 Image=registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
 
 # Upstream LLM API endpoint — override here if the URL ever changes
-Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
+# Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
 
 # Optional bearer token gate — uncomment and set to restrict access to this bridge instance
 # Environment=ACADEMIC_BRIDGE_API_KEY=<your-secret-token>
+
+# Upstream response timeout in seconds — default 300 (5 min), sufficient for o3 / code generation
+# Environment=ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT=300
 
 # Bind only to localhost — Cloudflare Tunnel connects to this port locally
 PublishPort=127.0.0.1:5001:5001

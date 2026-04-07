@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import time
 import uuid
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import Annotated, List, Optional
+from typing import Annotated, List, cast, Any
 
 
 class _JsonFormatter(logging.Formatter):
@@ -20,7 +21,7 @@ class _JsonFormatter(logging.Formatter):
             "msg": record.getMessage(),
         }
         if isinstance(record.args, dict):
-            entry.update(record.args)
+            entry.update(cast(dict[str, Any], record.args))
             record.args = None
         return json.dumps(entry)
 
@@ -41,17 +42,176 @@ MODELS_URL = os.getenv("ACADEMIC_BRIDGE_MODELS_URL", f"{_BASE_URL}/api/v1/llm/mo
 # Optional bearer token gate — set ACADEMIC_BRIDGE_API_KEY to enable
 API_KEY = os.getenv("ACADEMIC_BRIDGE_API_KEY", "")
 
+# Upstream timeout — generous for slow reasoning models and code generation
+_UPSTREAM_TIMEOUT = float(os.getenv("ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT", "300"))
+# How often to emit a "still thinking" heartbeat during streaming
+_HEARTBEAT_INTERVAL = 10.0  # seconds
+
+
+def _sse_delta(
+    completion_id: str,
+    model: str,
+    delta: dict[str, Any],
+    finish_reason: str | None = None,
+) -> str:
+    return "data: {}\n\n".format(
+        json.dumps(
+            {
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "model": model,
+                "choices": [
+                    {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                ],
+            }
+        )
+    )
+
+
+def _sse_keepalive() -> str:
+    """SSE comment — keeps the connection alive without emitting a data event."""
+    return ": keepalive\n\n"
+
+
+def _parse_tool_calls(data: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Extract tool calls from an upstream response data dict.
+
+    Handles both camelCase (``toolCalls``) and snake_case (``tool_calls``) keys
+    since the upstream convention is unknown for this field.
+    """
+    raw = data.get("toolCalls") or data.get("tool_calls")
+    if not raw:
+        return None
+    result: list[dict[str, Any]] = []
+    for tc in raw:
+        fn = tc.get("function", {})
+        result.append(
+            {
+                "id": tc.get("id", f"call_{uuid.uuid4().hex[:8]}"),
+                "type": "function",
+                "function": {
+                    "name": fn.get("name", ""),
+                    "arguments": fn.get("arguments", "{}"),
+                },
+            }
+        )
+    return result or None
+
+
+async def _fetch_upstream(
+    headers: dict[str, str], payload: dict[str, Any]
+) -> dict[str, Any]:
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            TARGET_URL, headers=headers, json=payload, timeout=_UPSTREAM_TIMEOUT
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+class ClientCredentials(BaseModel):
+    client_id: str
+    client_secret: str
+
+
+def get_credentials(
+    authorization: Annotated[str | None, Header(description="Bearer token")] = None,
+    x_client_id: Annotated[
+        str | None, Header(description="Academic AI Client ID")
+    ] = None,
+    x_client_secret: Annotated[
+        str | None, Header(description="Academic AI Client Secret")
+    ] = None,
+) -> ClientCredentials:
+    """Extract upstream credentials from headers or an extended bearer token.
+
+    Two formats are accepted:
+
+    1. Separate headers (preferred when the client supports custom headers)::
+
+           X-Client-ID: <id>
+           X-Client-Secret: <secret>
+           Authorization: Bearer <api_key>   # only required when API_KEY is set
+
+    2. Extended bearer token (for clients that can only set ``Authorization``)::
+
+           Authorization: Bearer <api_key>;ID:<client_id>;SECRET:<client_secret>
+
+       The ``<api_key>`` segment may be empty when the bridge has no gateway key::
+
+           Authorization: Bearer ;ID:<client_id>;SECRET:<client_secret>
+    """
+    raw_token = authorization.removeprefix("Bearer ").strip() if authorization else ""
+
+    # Parse extended token segments: "<api_key>;ID:<id>;SECRET:<secret>"
+    token_api_key = raw_token
+    token_client_id: str | None = None
+    token_client_secret: str | None = None
+    if ";" in raw_token:
+        parts = [p.strip() for p in raw_token.split(";")]
+        token_api_key = parts[0]
+        for part in parts[1:]:
+            if part.upper().startswith("ID:"):
+                token_client_id = part[3:]
+            elif part.upper().startswith("SECRET:"):
+                token_client_secret = part[7:]
+
+    if API_KEY and token_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing bearer token")
+
+    client_id = x_client_id or token_client_id
+    client_secret = x_client_secret or token_client_secret
+
+    if not client_id or not client_secret:
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                "Missing credentials: supply X-Client-ID/X-Client-Secret headers, "
+                "or embed them in the bearer token as "
+                "'Bearer <api_key>;ID:<client_id>;SECRET:<client_secret>'"
+            ),
+        )
+
+    return ClientCredentials(client_id=client_id, client_secret=client_secret)
+
+
+class FunctionDefinition(BaseModel):
+    name: str
+    description: str | None = None
+    parameters: dict[str, Any] | None = None
+
+
+class Tool(BaseModel):
+    type: str = "function"
+    function: FunctionDefinition
+
+
+class FunctionCall(BaseModel):
+    name: str
+    arguments: str  # JSON-encoded string
+
+
+class ToolCall(BaseModel):
+    id: str
+    type: str = "function"
+    function: FunctionCall
+
 
 class Message(BaseModel):
     role: str
-    content: str
+    content: str | None = None
+    tool_calls: List[ToolCall] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
     model: str
     messages: List[Message]
-    temperature: Optional[float] = 0.7
-    stream: Optional[bool] = False
+    temperature: float | None = 0.7
+    stream: bool | None = False
+    tools: List[Tool] | None = None
+    tool_choice: str | dict[str, Any] | None = None
 
 
 @app.get("/health")
@@ -61,21 +221,12 @@ async def health():
 
 @app.get("/v1/models")
 async def list_models(
-    x_client_id: Annotated[str, Header(description="MBI/OEAW Client ID")],
-    x_client_secret: Annotated[str, Header(description="MBI/OEAW Client Secret")],
-    authorization: Annotated[Optional[str], Header(description="Bearer token")] = None,
-):
+    creds: Annotated[ClientCredentials, Depends(get_credentials)],
+) -> dict[str, Any]:
     """Fetch available models from the upstream API and return in OpenAI-compatible format."""
-    if API_KEY:
-        token = authorization.removeprefix("Bearer ") if authorization else ""
-        if token != API_KEY:
-            raise HTTPException(
-                status_code=401, detail="Invalid or missing bearer token"
-            )
-
     headers = {
-        "X-Client-ID": x_client_id,
-        "X-Client-Secret": x_client_secret,
+        "X-Client-ID": creds.client_id,
+        "X-Client-Secret": creds.client_secret,
     }
     async with httpx.AsyncClient() as client:
         try:
@@ -90,9 +241,9 @@ async def list_models(
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
-    models = [
+    models: List[dict[str, Any]] = [
         {
-            "id": m["modelName"],
+            "id": m.get("modelName", ""),
             "object": "model",
             "created": 1699000000,
             "owned_by": "bridge",
@@ -105,41 +256,176 @@ async def list_models(
 @app.post("/v1/chat/completions")
 async def proxy_chat(
     request: ChatCompletionRequest,
-    x_client_id: Annotated[str, Header(description="MBI/OEAW Client ID")],
-    x_client_secret: Annotated[str, Header(description="MBI/OEAW Client Secret")],
-    authorization: Annotated[Optional[str], Header(description="Bearer token")] = None,
-):
-    """Translate an OpenAI-compatible chat request to the MBI/OEAW university LLM API.
+    creds: Annotated[ClientCredentials, Depends(get_credentials)],
+) -> StreamingResponse | dict[str, Any]:
+    """Translate an OpenAI-compatible chat request to the Academic AI LLM API.
 
-    The caller supplies their own university credentials via the
-    ``X-Client-ID`` and ``X-Client-Secret`` request headers.  The bridge
-    forwards them unchanged and maps the university response back to the
-    OpenAI schema.
+    The caller supplies their own university credentials via ``X-Client-ID`` /
+    ``X-Client-Secret`` headers, or encodes them in the bearer token as
+    ``Bearer <api_key>;ID:<client_id>;SECRET:<client_secret>``.
     """
-    if API_KEY:
-        token = authorization.removeprefix("Bearer ") if authorization else ""
-        if token != API_KEY:
-            raise HTTPException(
-                status_code=401, detail="Invalid or missing bearer token"
-            )
-
     headers = {
-        "X-Client-ID": x_client_id,
-        "X-Client-Secret": x_client_secret,
+        "X-Client-ID": creds.client_id,
+        "X-Client-Secret": creds.client_secret,
         "Content-Type": "application/json",
     }
 
-    payload = {
+    payload: dict[str, Any] = {
         "model": request.model,
-        "messages": [m.model_dump() for m in request.messages],
+        "messages": [m.model_dump(exclude_none=True) for m in request.messages],
         "temperature": request.temperature,
     }
+    if request.tools:
+        payload["tools"] = [t.model_dump(exclude_none=True) for t in request.tools]
+    if request.tool_choice is not None:
+        payload["tool_choice"] = request.tool_choice
 
+    if request.stream:
+        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+
+        # When tools are present use SSE comment keepalives — tool call deltas
+        # must not be mixed with <think> text content.
+        use_think = not request.tools
+
+        async def sse():
+            t0 = asyncio.get_event_loop().time()
+
+            if use_think:
+                yield _sse_delta(
+                    completion_id,
+                    request.model,
+                    {"role": "assistant", "content": "<think>\n"},
+                )
+
+            upstream_task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
+                _fetch_upstream(headers, payload)
+            )
+
+            uni_data: dict[str, Any] | None = None
+            upstream_error: Exception | None = None
+            while True:
+                elapsed = asyncio.get_event_loop().time() - t0
+                remaining = _UPSTREAM_TIMEOUT - elapsed
+                if remaining <= 0:
+                    upstream_task.cancel()
+                    upstream_error = TimeoutError(
+                        f"Upstream did not respond within {_UPSTREAM_TIMEOUT:.0f}s"
+                    )
+                    break
+                try:
+                    uni_data = await asyncio.wait_for(
+                        asyncio.shield(upstream_task),
+                        timeout=min(_HEARTBEAT_INTERVAL, remaining),
+                    )
+                    break
+                except asyncio.TimeoutError:
+                    if use_think:
+                        elapsed_s = round(asyncio.get_event_loop().time() - t0)
+                        yield _sse_delta(
+                            completion_id,
+                            request.model,
+                            {"content": f"thinking for {elapsed_s} seconds...\n"},
+                        )
+                    else:
+                        yield _sse_keepalive()
+                except Exception as exc:
+                    upstream_error = exc
+                    break
+
+            duration_ms = round((asyncio.get_event_loop().time() - t0) * 1000)
+
+            if upstream_error is not None or uni_data is None:
+                log.error(
+                    "chat_request",
+                    {
+                        "event": "chat_request",
+                        "client_id": creds.client_id,
+                        "model": request.model,
+                        "message_count": len(request.messages),
+                        "duration_ms": duration_ms,
+                        "status": "error",
+                        "error": str(upstream_error),
+                        "stream": True,
+                    },
+                )
+                error_content = (
+                    f"</think>\n\nError: {upstream_error}"
+                    if use_think
+                    else f"Error: {upstream_error}"
+                )
+                yield _sse_delta(
+                    completion_id,
+                    request.model,
+                    {"role": "assistant", "content": error_content},
+                    finish_reason="stop",
+                )
+                yield "data: [DONE]\n\n"
+                return
+
+            raw_data = uni_data["data"]
+            raw_usage = raw_data.get("usage", {})
+            tool_calls = _parse_tool_calls(raw_data)
+
+            if tool_calls:
+                finish_reason = "tool_calls"
+                content = None
+            else:
+                content = raw_data.get("content", "")
+                finish_reason = raw_data.get("finishReason", "stop")
+
+            log.info(
+                "chat_request",
+                {
+                    "event": "chat_request",
+                    "client_id": creds.client_id,
+                    "model": request.model,
+                    "message_count": len(request.messages),
+                    "finish_reason": finish_reason,
+                    "usage": raw_usage,
+                    "duration_ms": duration_ms,
+                    "status": "ok",
+                    "stream": True,
+                },
+            )
+
+            if tool_calls:
+                yield _sse_delta(
+                    completion_id,
+                    request.model,
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "index": i,
+                                "id": tc["id"],
+                                "type": "function",
+                                "function": tc["function"],
+                            }
+                            for i, tc in enumerate(tool_calls)
+                        ],
+                    },
+                )
+            else:
+                yield _sse_delta(
+                    completion_id,
+                    request.model,
+                    {"content": f"</think>\n\n{content}" if use_think else content},
+                )
+
+            yield _sse_delta(
+                completion_id, request.model, {}, finish_reason=finish_reason
+            )
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(sse(), media_type="text/event-stream")
+
+    # Non-streaming path
     t0 = time.monotonic()
     async with httpx.AsyncClient() as client:
         try:
             response = await client.post(
-                TARGET_URL, headers=headers, json=payload, timeout=60.0
+                TARGET_URL, headers=headers, json=payload, timeout=_UPSTREAM_TIMEOUT
             )
             response.raise_for_status()
             uni_data = response.json()
@@ -150,7 +436,7 @@ async def proxy_chat(
                 "chat_request",
                 {
                     "event": "chat_request",
-                    "client_id": x_client_id,
+                    "client_id": creds.client_id,
                     "model": request.model,
                     "message_count": len(request.messages),
                     "duration_ms": duration_ms,
@@ -168,7 +454,7 @@ async def proxy_chat(
                 "chat_request",
                 {
                     "event": "chat_request",
-                    "client_id": x_client_id,
+                    "client_id": creds.client_id,
                     "model": request.model,
                     "message_count": len(request.messages),
                     "duration_ms": duration_ms,
@@ -178,78 +464,44 @@ async def proxy_chat(
             )
             raise HTTPException(status_code=500, detail=str(e))
 
-    raw_usage = uni_data["data"].get("usage", {})
+    raw_data = uni_data["data"]
+    raw_usage = raw_data.get("usage", {})
     usage = {
         "prompt_tokens": raw_usage.get("promptTokens", 0),
         "completion_tokens": raw_usage.get("completionTokens", 0),
         "total_tokens": raw_usage.get("totalTokens", 0),
     }
-    content = uni_data["data"]["content"]
-    finish_reason = uni_data["data"].get("finishReason", "stop")
+    tool_calls = _parse_tool_calls(raw_data)
+    if tool_calls:
+        finish_reason = "tool_calls"
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": tool_calls,
+        }
+    else:
+        finish_reason = raw_data.get("finishReason", "stop")
+        message = {"role": "assistant", "content": raw_data.get("content", "")}
 
     log.info(
         "chat_request",
         {
             "event": "chat_request",
-            "client_id": x_client_id,
+            "client_id": creds.client_id,
             "model": request.model,
             "message_count": len(request.messages),
             "finish_reason": finish_reason,
             "usage": raw_usage,
             "duration_ms": duration_ms,
             "status": "ok",
-            "stream": request.stream,
+            "stream": False,
         },
     )
-
-    if request.stream:
-        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
-
-        async def sse():
-            # Chunk 1: role + content, finish_reason must be null
-            yield "data: {}\n\n".format(
-                json.dumps(
-                    {
-                        "id": completion_id,
-                        "object": "chat.completion.chunk",
-                        "model": request.model,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {"role": "assistant", "content": content},
-                                "finish_reason": None,
-                            }
-                        ],
-                    }
-                )
-            )
-            # Chunk 2: empty delta carrying the finish_reason
-            yield "data: {}\n\n".format(
-                json.dumps(
-                    {
-                        "id": completion_id,
-                        "object": "chat.completion.chunk",
-                        "model": request.model,
-                        "choices": [
-                            {"index": 0, "delta": {}, "finish_reason": finish_reason}
-                        ],
-                    }
-                )
-            )
-            yield "data: [DONE]\n\n"
-
-        return StreamingResponse(sse(), media_type="text/event-stream")
 
     return {
         "object": "chat.completion",
         "model": request.model,
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": content},
-                "finish_reason": finish_reason,
-            }
-        ],
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
         "usage": usage,
     }
 

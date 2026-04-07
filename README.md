@@ -1,6 +1,6 @@
 # Bridge to Academic AI
 
-A lightweight proxy that lets any [OpenAI-compatible](https://platform.openai.com/docs/api-reference/chat) tool — such as [OpenCode](https://opencode.ai) or [OpenWebUI](https://openwebui.com/) — use the OEAW institutional AI service without modification.
+A lightweight proxy that lets any [OpenAI-compatible](https://platform.openai.com/docs/api-reference/chat) tool — such as [OpenCode](https://opencode.ai) or [OpenWebUI](https://openwebui.com/) — use the Austrian Academic AI service without modification.
 
 **Service URL:** `https://acad-ai-bridge-blau.1251000.xyz`
 
@@ -17,6 +17,8 @@ A lightweight proxy that lets any [OpenAI-compatible](https://platform.openai.co
 - [Bridge to Academic AI](#bridge-to-academic-ai)
   - [Table of Contents](#table-of-contents)
   - [Authentication](#authentication)
+    - [1. Bridge access token (bearer token)](#1-bridge-access-token-bearer-token)
+    - [2. Academic AI credentials (custom headers)](#2-academic-ai-credentials-custom-headers)
   - [API](#api)
     - [`POST /v1/chat/completions`](#post-v1chatcompletions)
       - [Request](#request)
@@ -46,7 +48,7 @@ If `ACADEMIC_BRIDGE_API_KEY` is not set, this check is skipped (useful for local
 
 ### 2. Academic AI credentials (custom headers)
 
-Every request must also carry your personal OEAW/Academic AI credentials:
+Every request must also carry your personal Academic AI credentials:
 
 ```http
 X-Client-ID:     <your-academic-ai-client-id>

@@ -34,6 +34,12 @@ spec:
                   name: academic-ai-bridge
                   key: api_key
                   optional: true
+            # - name: ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT
+            #   valueFrom:
+            #     configMapKeyRef:
+            #       name: academic-ai-bridge
+            #       key: upstream_timeout
+            #       optional: true
           resources:
             limits:
               memory: 256Mi

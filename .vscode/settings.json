@@ -1,14 +1,28 @@
 {
   "cSpell.words": [
+    "acad",
+    "Blau",
     "BUILDAH",
+    "chatcmpl",
     "Containerfile",
+    "creds",
     "htmlcov",
+    "journalctl",
+    "keepalive",
+    "levelname",
+    "Liko",
     "ltrimstr",
     "mypy",
     "oneline",
+    "opencode",
     "pycache",
     "pyproject",
     "pytest",
+    "quadlet",
+    "tmpfs",
+    "urllib",
+    "urlopen",
+    "uvicorn's",
     "venv"
   ]
 }
