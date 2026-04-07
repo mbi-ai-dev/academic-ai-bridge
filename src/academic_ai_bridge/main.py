@@ -42,6 +42,9 @@ MODELS_URL = os.getenv("ACADEMIC_BRIDGE_MODELS_URL", f"{_BASE_URL}/api/v1/llm/mo
 # Optional bearer token gate — set ACADEMIC_BRIDGE_API_KEY to enable
 API_KEY = os.getenv("ACADEMIC_BRIDGE_API_KEY", "")
 
+# Debug mode — log full request/response payloads (set ACADEMIC_BRIDGE_DEBUG=1)
+_DEBUG = os.getenv("ACADEMIC_BRIDGE_DEBUG", "") not in ("", "0", "false")
+
 # Upstream timeout — generous for slow reasoning models and code generation
 _UPSTREAM_TIMEOUT = float(os.getenv("ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT", "300"))
 # How often to emit a "still thinking" heartbeat during streaming
@@ -290,6 +293,9 @@ async def proxy_chat(
     if request.tool_choice is not None:
         payload["tool_choice"] = request.tool_choice
 
+    if _DEBUG:
+        log.info("debug_request", {"event": "debug_request", "payload": payload})
+
     if request.stream:
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
 
@@ -375,6 +381,11 @@ async def proxy_chat(
             raw_data = uni_data["data"]
             raw_usage = raw_data.get("usage", {})
             tool_calls = _parse_tool_calls(raw_data)
+
+            if _DEBUG:
+                log.info(
+                    "debug_response", {"event": "debug_response", "response": uni_data}
+                )
 
             if tool_calls:
                 finish_reason = "tool_calls"
@@ -476,6 +487,10 @@ async def proxy_chat(
 
     raw_data = uni_data["data"]
     raw_usage = raw_data.get("usage", {})
+
+    if _DEBUG:
+        log.info("debug_response", {"event": "debug_response", "response": uni_data})
+
     usage = {
         "prompt_tokens": raw_usage.get("promptTokens", 0),
         "completion_tokens": raw_usage.get("completionTokens", 0),
