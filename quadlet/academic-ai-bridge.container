@@ -5,6 +5,7 @@
 # Installation (rootless, per-user):
 #   mkdir -p ~/.config/containers/systemd/
 #   cp quadlet/academic-ai-bridge.container ~/.config/containers/systemd/
+#.  cp quadlet/academic-ai-bridge.secrets.example ~/.config/containers/systemd/academic-ai-bridge.secrets
 #   systemctl --user daemon-reload
 #   systemctl --user start academic-ai-bridge.service
 #
@@ -27,8 +28,10 @@ Image=registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
 # Upstream LLM API endpoint — override here if the URL ever changes
 # Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
 
-# Optional bearer token gate — uncomment and set to restrict access to this bridge instance
-# Environment=ACADEMIC_BRIDGE_API_KEY=<your-secret-token>
+# Load sensitive keys from a local file on the host
+# This file should contain the optional bearer token gate
+# ACADEMIC_BRIDGE_API_KEY=<your-secret-token>
+EnvironmentFile=%h/.config/containers/systemd/academic-ai-bridge.secrets
 
 # Upstream response timeout in seconds — default 300 (5 min), sufficient for o3 / code generation
 # Environment=ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT=300
