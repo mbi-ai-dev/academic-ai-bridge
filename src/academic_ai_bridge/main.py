@@ -137,20 +137,30 @@ def get_credentials(
 
            Authorization: Bearer <api_key>;ID:<client_id>;SECRET:<client_secret>
 
-       The ``<api_key>`` segment may be empty when the bridge has no gateway key::
+       Omit the API key entirely when the bridge has no gateway key::
 
-           Authorization: Bearer ;ID:<client_id>;SECRET:<client_secret>
+           Authorization: Bearer ID:<client_id>;SECRET:<client_secret>
     """
     raw_token = authorization.removeprefix("Bearer ").strip() if authorization else ""
 
-    # Parse extended token segments: "<api_key>;ID:<id>;SECRET:<secret>"
+    # Parse extended token segments.
+    # Two formats are supported:
+    #   "<api_key>;ID:<id>;SECRET:<secret>"  (with gateway API key)
+    #   "ID:<id>;SECRET:<secret>"            (no gateway API key)
     token_api_key = raw_token
     token_client_id: str | None = None
     token_client_secret: str | None = None
     if ";" in raw_token:
         parts = [p.strip() for p in raw_token.split(";")]
-        token_api_key = parts[0]
-        for part in parts[1:]:
+        first = parts[0].upper()
+        if first.startswith("ID:") or first.startswith("SECRET:"):
+            # No API key prefix — all parts are credential segments
+            token_api_key = ""
+            credential_parts = parts
+        else:
+            token_api_key = parts[0]
+            credential_parts = parts[1:]
+        for part in credential_parts:
             if part.upper().startswith("ID:"):
                 token_client_id = part[3:]
             elif part.upper().startswith("SECRET:"):
@@ -253,7 +263,7 @@ async def list_models(
     return {"object": "list", "data": models}
 
 
-@app.post("/v1/chat/completions")
+@app.post("/v1/chat/completions", response_model=None)
 async def proxy_chat(
     request: ChatCompletionRequest,
     creds: Annotated[ClientCredentials, Depends(get_credentials)],

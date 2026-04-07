@@ -1,6 +1,7 @@
 {
   "cSpell.words": [
     "acad",
+    "ASGI",
     "Blau",
     "BUILDAH",
     "chatcmpl",
@@ -19,10 +20,16 @@
     "pyproject",
     "pytest",
     "quadlet",
+    "respx",
     "tmpfs",
     "urllib",
     "urlopen",
     "uvicorn's",
     "venv"
-  ]
+  ],
+  "python.testing.pytestArgs": [
+    "tests"
+  ],
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestEnabled": true
 }
