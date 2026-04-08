@@ -1,6 +1,21 @@
 # Changelog
 
 All notable changes to mbi-academic-ai-bridge are documented here.
+## [0.3.0] — 2026-04-08
+
+### Bug Fixes
+
+- Adapt also tests and change the precommit hook ([`39f14f4`](39f14f403609a2018cf4e65000875930f873eb9a))
+- Add check for HARBOR credentials being passed to the pipeline ([`a6e82e4`](a6e82e4c2da71753d09ddc830c90b3c5a245470d))
+- Debugging the stream response ([`9407524`](94075248082600a6a754a9a1419f6ea3ca260dca))
+
+### Features
+
+- Add a models endpoint and fix up the response for OpenUI compatibility ([`cbd6072`](cbd6072e1e358702eabb760d8b5b869a372bf43f))
+- Add tool calling and other features to support OpenCode ([`a1119fd`](a1119fd47c7ef20c59f363e6fd8ef1e18d2d69d4))
+- Add tests for the new features ([`a53809a`](a53809a99b595b8e87086cedfb64f01d5ac8732d))
+- Separate secrets in the quadlet ([`0052b41`](0052b4117cf3f62cd7a87c34741e686c4d07b263))
+- Add debug mode for logging request/response payloads and update environment configuration ([`97024e4`](97024e439437d4dac0d1cb9aceba9c72063970bf))
 ## [0.2.0] — 2026-03-29
 
 ### Bug Fixes
