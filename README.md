@@ -1,5 +1,6 @@
 # Bridge to Academic AI
 
+
 A lightweight proxy that lets any [OpenAI-compatible](https://platform.openai.com/docs/api-reference/chat) tool — such as [OpenCode](https://opencode.ai) or [OpenWebUI](https://openwebui.com/) — use the Austrian Academic AI service without modification.
 
 **Service URL:** `https://acad-ai-bridge-blau.1251000.xyz`
