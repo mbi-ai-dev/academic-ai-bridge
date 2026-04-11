@@ -304,7 +304,10 @@ async def proxy_chat(
         use_think = not request.tools
 
         async def sse():
-            t0 = asyncio.get_event_loop().time()
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+
+            upstream_task = asyncio.create_task(_fetch_upstream(headers, payload))
 
             if use_think:
                 yield _sse_delta(
@@ -313,14 +316,10 @@ async def proxy_chat(
                     {"role": "assistant", "content": "<think>\n"},
                 )
 
-            upstream_task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
-                _fetch_upstream(headers, payload)
-            )
-
             uni_data: dict[str, Any] | None = None
             upstream_error: Exception | None = None
             while True:
-                elapsed = asyncio.get_event_loop().time() - t0
+                elapsed = loop.time() - t0
                 remaining = _UPSTREAM_TIMEOUT - elapsed
                 if remaining <= 0:
                     upstream_task.cancel()
@@ -336,7 +335,7 @@ async def proxy_chat(
                     break
                 except asyncio.TimeoutError:
                     if use_think:
-                        elapsed_s = round(asyncio.get_event_loop().time() - t0)
+                        elapsed_s = round(loop.time() - t0)
                         yield _sse_delta(
                             completion_id,
                             request.model,
@@ -348,7 +347,7 @@ async def proxy_chat(
                     upstream_error = exc
                     break
 
-            duration_ms = round((asyncio.get_event_loop().time() - t0) * 1000)
+            duration_ms = round((loop.time() - t0) * 1000)
 
             if upstream_error is not None or uni_data is None:
                 log.error(
