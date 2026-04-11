@@ -112,6 +112,168 @@ async def _fetch_upstream(
         return response.json()
 
 
+# ---------------------------------------------------------------------------
+# Prompt-injected tool calling
+# ---------------------------------------------------------------------------
+
+_TOOL_SYSTEM_PROMPT = """\
+You have access to the following tools. Use them when needed to answer the user's request.
+
+{tool_schemas}
+
+When you want to call a tool, respond with ONLY this JSON block and nothing else:
+```json
+{{"tool_calls": [{{"name": "<tool_name>", "arguments": {{...}}}}]}}
+```
+When you have enough information to answer directly, respond in plain text without any JSON block."""
+
+
+def _render_tool_instructions(tools: list[Tool]) -> str:  # type: ignore[name-defined]
+    schemas: list[str] = []
+    for tool in tools:
+        fn = tool.function
+        entry: dict[str, Any] = {"name": fn.name}
+        if fn.description:
+            entry["description"] = fn.description
+        if fn.parameters:
+            entry["parameters"] = fn.parameters
+        schemas.append(json.dumps(entry, indent=2))
+    return _TOOL_SYSTEM_PROMPT.format(tool_schemas="\n\n".join(schemas))
+
+
+def _parse_tool_calls_from_content(
+    content: str,
+) -> tuple[list[dict[str, Any]] | None, str]:
+    """Parse prompt-injected tool calls from a fenced ```json block.
+
+    Returns ``(tool_calls, cleaned_content)``.  ``cleaned_content`` has the
+    JSON block stripped so only the conversational text remains.  If no valid
+    tool-call block is found, returns ``(None, content)`` unchanged.
+    """
+    import re
+
+    match = re.search(r"```json\s*(\{.*?\})\s*```", content, re.DOTALL)
+    if not match:
+        return None, content
+    try:
+        data = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None, content
+
+    raw_calls = data.get("tool_calls")
+    if not raw_calls or not isinstance(raw_calls, list):
+        return None, content
+
+    result: list[dict[str, Any]] = []
+    for tc in raw_calls:
+        name = tc.get("name", "")
+        arguments = tc.get("arguments", {})
+        if isinstance(arguments, dict):
+            arguments = json.dumps(arguments)
+        result.append(
+            {
+                "id": f"call_{uuid.uuid4().hex[:8]}",
+                "type": "function",
+                "function": {"name": name, "arguments": arguments},
+            }
+        )
+
+    cleaned = (
+        content[: match.start()].rstrip() + content[match.end() :].lstrip()
+    ).strip()
+    return result or None, cleaned
+
+
+def _reconstruct_assistant_raw(tool_calls: list[ToolCall]) -> dict[str, Any]:  # type: ignore[name-defined]
+    """Reverse-translate an OpenAI assistant message with ``tool_calls`` back to
+    the raw fenced-JSON format the model originally produced.
+
+    Used when re-forwarding multi-turn histories to the upstream API so the
+    model sees a coherent conversation without native tool-call fields it does
+    not understand.
+    """
+    calls: list[dict[str, Any]] = []
+    for tc in tool_calls:
+        try:
+            arguments: Any = json.loads(tc.function.arguments)
+        except json.JSONDecodeError:
+            arguments = tc.function.arguments
+        calls.append({"name": tc.function.name, "arguments": arguments})
+    block = "```json\n{}\n```".format(json.dumps({"tool_calls": calls}, indent=2))
+    return {"role": "assistant", "content": block}
+
+
+def _fold_tool_results(
+    tool_messages: list[Message],  # type: ignore[name-defined]
+    id_to_name: dict[str, str],
+) -> dict[str, Any]:
+    """Merge consecutive ``tool`` role messages into a single ``user`` message."""
+    lines: list[str] = []
+    for msg in tool_messages:
+        name = id_to_name.get(msg.tool_call_id or "", msg.tool_call_id or "unknown")
+        lines.append(f"Tool result for `{name}`:\n{msg.content}")
+    return {"role": "user", "content": "\n\n".join(lines)}
+
+
+def _translate_messages_for_upstream(
+    messages: list[Message],  # type: ignore[name-defined]
+    tools: list[Tool],  # type: ignore[name-defined]
+) -> list[dict[str, Any]]:
+    """Translate an OpenAI-format message list to plain upstream messages.
+
+    - Tool instructions are injected into the first ``system`` message, or a
+      new one is prepended when none exists.
+    - ``assistant`` messages with ``tool_calls`` are reconstructed as the raw
+      fenced-JSON block the model would have produced.
+    - ``tool`` role messages are folded into a ``user`` message immediately
+      following the preceding assistant tool-call message.
+    - ``tools`` and ``tool_choice`` are NOT forwarded — they are baked into
+      the system prompt instead.
+    """
+    tool_instructions = _render_tool_instructions(tools)
+    out: list[dict[str, Any]] = []
+    injected = False
+    i = 0
+
+    while i < len(messages):
+        msg = messages[i]
+
+        if msg.role == "system":
+            content = msg.content or ""
+            if not injected:
+                content = tool_instructions + "\n\n" + content
+                injected = True
+            out.append({"role": "system", "content": content})
+
+        elif msg.role == "user":
+            out.append({"role": "user", "content": msg.content or ""})
+
+        elif msg.role == "assistant" and msg.tool_calls:
+            out.append(_reconstruct_assistant_raw(msg.tool_calls))
+            # Lookahead: consume all consecutive tool messages that follow
+            id_to_name = {tc.id: tc.function.name for tc in msg.tool_calls}
+            tool_msgs: list[Message] = []  # type: ignore[name-defined]
+            j = i + 1
+            while j < len(messages) and messages[j].role == "tool":
+                tool_msgs.append(messages[j])
+                j += 1
+            if tool_msgs:
+                out.append(_fold_tool_results(tool_msgs, id_to_name))
+                i = j - 1  # skip the consumed tool messages
+
+        elif msg.role == "assistant":
+            out.append({"role": "assistant", "content": msg.content or ""})
+
+        # Orphan tool messages (no preceding assistant tool_calls) are dropped.
+
+        i += 1
+
+    if not injected:
+        out.insert(0, {"role": "system", "content": tool_instructions})
+
+    return out
+
+
 class ClientCredentials(BaseModel):
     client_id: str
     client_secret: str
@@ -285,13 +447,18 @@ async def proxy_chat(
 
     payload: dict[str, Any] = {
         "model": request.model,
-        "messages": [m.model_dump(exclude_none=True) for m in request.messages],
         "temperature": request.temperature,
     }
     if request.tools:
-        payload["tools"] = [t.model_dump(exclude_none=True) for t in request.tools]
-    if request.tool_choice is not None:
-        payload["tool_choice"] = request.tool_choice
+        # Prompt-inject tool calling: translate messages and omit tools/tool_choice
+        # from the upstream payload — the upstream API does not support them.
+        payload["messages"] = _translate_messages_for_upstream(
+            request.messages, request.tools
+        )
+    else:
+        payload["messages"] = [
+            m.model_dump(exclude_none=True) for m in request.messages
+        ]
 
     if _DEBUG:
         log.info("debug_request", {"event": "debug_request", "payload": payload})
@@ -379,7 +546,13 @@ async def proxy_chat(
 
             raw_data = uni_data["data"]
             raw_usage = raw_data.get("usage", {})
-            tool_calls = _parse_tool_calls(raw_data)
+            raw_content = raw_data.get("content", "")
+
+            if request.tools:
+                tool_calls, content = _parse_tool_calls_from_content(raw_content)
+            else:
+                tool_calls = _parse_tool_calls(raw_data)
+                content = raw_content
 
             if _DEBUG:
                 log.info(
@@ -390,7 +563,6 @@ async def proxy_chat(
                 finish_reason = "tool_calls"
                 content = None
             else:
-                content = raw_data.get("content", "")
                 finish_reason = raw_data.get("finishReason", "stop")
 
             log.info(
@@ -486,6 +658,7 @@ async def proxy_chat(
 
     raw_data = uni_data["data"]
     raw_usage = raw_data.get("usage", {})
+    raw_content = raw_data.get("content", "")
 
     if _DEBUG:
         log.info("debug_response", {"event": "debug_response", "response": uni_data})
@@ -495,7 +668,13 @@ async def proxy_chat(
         "completion_tokens": raw_usage.get("completionTokens", 0),
         "total_tokens": raw_usage.get("totalTokens", 0),
     }
-    tool_calls = _parse_tool_calls(raw_data)
+
+    if request.tools:
+        tool_calls, content = _parse_tool_calls_from_content(raw_content)
+    else:
+        tool_calls = _parse_tool_calls(raw_data)
+        content = raw_content
+
     if tool_calls:
         finish_reason = "tool_calls"
         message: dict[str, Any] = {
@@ -505,7 +684,7 @@ async def proxy_chat(
         }
     else:
         finish_reason = raw_data.get("finishReason", "stop")
-        message = {"role": "assistant", "content": raw_data.get("content", "")}
+        message = {"role": "assistant", "content": content}
 
     log.info(
         "chat_request",
