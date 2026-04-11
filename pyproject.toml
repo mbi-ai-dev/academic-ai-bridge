@@ -2,6 +2,7 @@
 name = "academic-ai-bridge"
 version = "0.3.0"
 description = "OpenCode Academic Bridge — proxies OpenAI-compatible requests to the MBI/OEAW university LLM API"
+license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = ["fastapi>=0.115", "httpx>=0.27", "uvicorn[standard]>=0.29"]
 

@@ -1,9 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Dietrich Liko <Dietrich.Liko@oeaw.ac.at>, Marietta Blau Institute, Austrian Academy of Sciences
+# SPDX-License-Identifier: MIT
+
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 import httpx
@@ -49,6 +53,60 @@ _DEBUG = os.getenv("ACADEMIC_BRIDGE_DEBUG", "") not in ("", "0", "false")
 _UPSTREAM_TIMEOUT = float(os.getenv("ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT", "300"))
 # How often to emit a "still thinking" heartbeat during streaming
 _HEARTBEAT_INTERVAL = 10.0  # seconds
+
+
+# ---------------------------------------------------------------------------
+# Pydantic models
+# ---------------------------------------------------------------------------
+
+
+class FunctionDefinition(BaseModel):
+    name: str
+    description: str | None = None
+    parameters: dict[str, Any] | None = None
+
+
+class Tool(BaseModel):
+    type: str = "function"
+    function: FunctionDefinition
+
+
+class FunctionCall(BaseModel):
+    name: str
+    arguments: str  # JSON-encoded string
+
+
+class ToolCall(BaseModel):
+    id: str
+    type: str = "function"
+    function: FunctionCall
+
+
+class Message(BaseModel):
+    role: str
+    content: str | None = None
+    tool_calls: List[ToolCall] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str
+    messages: List[Message]
+    temperature: float | None = 0.7
+    stream: bool | None = False
+    tools: List[Tool] | None = None
+    tool_choice: str | dict[str, Any] | None = None
+
+
+class ClientCredentials(BaseModel):
+    client_id: str
+    client_secret: str
+
+
+# ---------------------------------------------------------------------------
+# Helper functions
+# ---------------------------------------------------------------------------
 
 
 def _sse_delta(
@@ -128,7 +186,7 @@ When you want to call a tool, respond with ONLY this JSON block and nothing else
 When you have enough information to answer directly, respond in plain text without any JSON block."""
 
 
-def _render_tool_instructions(tools: list[Tool]) -> str:  # type: ignore[name-defined]
+def _render_tool_instructions(tools: list[Tool]) -> str:
     schemas: list[str] = []
     for tool in tools:
         fn = tool.function
@@ -150,8 +208,6 @@ def _parse_tool_calls_from_content(
     JSON block stripped so only the conversational text remains.  If no valid
     tool-call block is found, returns ``(None, content)`` unchanged.
     """
-    import re
-
     match = re.search(r"```json\s*(\{.*?\})\s*```", content, re.DOTALL)
     if not match:
         return None, content
@@ -184,7 +240,7 @@ def _parse_tool_calls_from_content(
     return result or None, cleaned
 
 
-def _reconstruct_assistant_raw(tool_calls: list[ToolCall]) -> dict[str, Any]:  # type: ignore[name-defined]
+def _reconstruct_assistant_raw(tool_calls: list[ToolCall]) -> dict[str, Any]:
     """Reverse-translate an OpenAI assistant message with ``tool_calls`` back to
     the raw fenced-JSON format the model originally produced.
 
@@ -204,7 +260,7 @@ def _reconstruct_assistant_raw(tool_calls: list[ToolCall]) -> dict[str, Any]:  #
 
 
 def _fold_tool_results(
-    tool_messages: list[Message],  # type: ignore[name-defined]
+    tool_messages: list[Message],
     id_to_name: dict[str, str],
 ) -> dict[str, Any]:
     """Merge consecutive ``tool`` role messages into a single ``user`` message."""
@@ -216,8 +272,8 @@ def _fold_tool_results(
 
 
 def _translate_messages_for_upstream(
-    messages: list[Message],  # type: ignore[name-defined]
-    tools: list[Tool],  # type: ignore[name-defined]
+    messages: list[Message],
+    tools: list[Tool],
 ) -> list[dict[str, Any]]:
     """Translate an OpenAI-format message list to plain upstream messages.
 
@@ -252,7 +308,7 @@ def _translate_messages_for_upstream(
             out.append(_reconstruct_assistant_raw(msg.tool_calls))
             # Lookahead: consume all consecutive tool messages that follow
             id_to_name = {tc.id: tc.function.name for tc in msg.tool_calls}
-            tool_msgs: list[Message] = []  # type: ignore[name-defined]
+            tool_msgs: list[Message] = []
             j = i + 1
             while j < len(messages) and messages[j].role == "tool":
                 tool_msgs.append(messages[j])
@@ -272,11 +328,6 @@ def _translate_messages_for_upstream(
         out.insert(0, {"role": "system", "content": tool_instructions})
 
     return out
-
-
-class ClientCredentials(BaseModel):
-    client_id: str
-    client_secret: str
 
 
 def get_credentials(
@@ -348,45 +399,6 @@ def get_credentials(
         )
 
     return ClientCredentials(client_id=client_id, client_secret=client_secret)
-
-
-class FunctionDefinition(BaseModel):
-    name: str
-    description: str | None = None
-    parameters: dict[str, Any] | None = None
-
-
-class Tool(BaseModel):
-    type: str = "function"
-    function: FunctionDefinition
-
-
-class FunctionCall(BaseModel):
-    name: str
-    arguments: str  # JSON-encoded string
-
-
-class ToolCall(BaseModel):
-    id: str
-    type: str = "function"
-    function: FunctionCall
-
-
-class Message(BaseModel):
-    role: str
-    content: str | None = None
-    tool_calls: List[ToolCall] | None = None
-    tool_call_id: str | None = None
-    name: str | None = None
-
-
-class ChatCompletionRequest(BaseModel):
-    model: str
-    messages: List[Message]
-    temperature: float | None = 0.7
-    stream: bool | None = False
-    tools: List[Tool] | None = None
-    tool_choice: str | dict[str, Any] | None = None
 
 
 @app.get("/health")

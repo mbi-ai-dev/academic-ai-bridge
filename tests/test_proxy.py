@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Dietrich Liko <Dietrich.Liko@oeaw.ac.at>, Marietta Blau Institute, Austrian Academy of Sciences
+# SPDX-License-Identifier: MIT
+
 """
 Tests for mbi_academic_ai_bridge.main
 
