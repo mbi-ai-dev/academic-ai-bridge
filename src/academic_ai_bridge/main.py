@@ -462,11 +462,14 @@ async def proxy_chat(
         "temperature": request.temperature,
     }
     if request.tools:
-        # Prompt-inject tool calling: translate messages and omit tools/tool_choice
-        # from the upstream payload — the upstream API does not support them.
+        # Prompt-inject tool calling: translate messages and also forward
+        # tools/tool_choice natively so the upstream can use whichever path it supports.
         payload["messages"] = _translate_messages_for_upstream(
             request.messages, request.tools
         )
+        payload["tools"] = [t.model_dump() for t in request.tools]
+        if request.tool_choice is not None:
+            payload["tool_choice"] = request.tool_choice
     else:
         payload["messages"] = [
             m.model_dump(exclude_none=True) for m in request.messages
@@ -562,6 +565,9 @@ async def proxy_chat(
 
             if request.tools:
                 tool_calls, content = _parse_tool_calls_from_content(raw_content)
+                if tool_calls is None:
+                    tool_calls = _parse_tool_calls(raw_data)
+                    content = raw_content
             else:
                 tool_calls = _parse_tool_calls(raw_data)
                 content = raw_content
@@ -683,6 +689,9 @@ async def proxy_chat(
 
     if request.tools:
         tool_calls, content = _parse_tool_calls_from_content(raw_content)
+        if tool_calls is None:
+            tool_calls = _parse_tool_calls(raw_data)
+            content = raw_content
     else:
         tool_calls = _parse_tool_calls(raw_data)
         content = raw_content
