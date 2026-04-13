@@ -24,6 +24,7 @@ Wants=network-online.target
 
 [Container]
 Image=registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
+ContainerName=academic-ai-bridge
 
 # Upstream LLM API endpoint — override here if the URL ever changes
 # Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
