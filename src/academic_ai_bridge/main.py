@@ -699,6 +699,7 @@ async def proxy_chat(
                     "duration_ms": duration_ms,
                     "status": "upstream_error",
                     "upstream_status_code": e.response.status_code,
+                    "upstream_error_body": e.response.text[:500],
                 },
             )
             raise HTTPException(
