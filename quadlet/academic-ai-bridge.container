@@ -36,6 +36,9 @@ EnvironmentFile=%h/.config/containers/systemd/academic-ai-bridge.secrets
 # Upstream response timeout in seconds — default 300 (5 min), sufficient for o3 / code generation
 # Environment=ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT=300
 
+# Enable debug mode
+# Environment=ACADEMIC_BRIDGE_DEBUG=true
+
 # Bind only to localhost — Cloudflare Tunnel connects to this port locally
 PublishPort=127.0.0.1:5001:5001
 
