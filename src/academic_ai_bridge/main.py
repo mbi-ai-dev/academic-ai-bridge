@@ -143,16 +143,41 @@ def _parse_tool_calls(data: dict[str, Any]) -> list[dict[str, Any]] | None:
     raw = data.get("toolCalls") or data.get("tool_calls")
     if not raw:
         return None
+    if not isinstance(raw, list):
+        log.warning(
+            "tool_call_parse",
+            {
+                "event": "tool_call_parse",
+                "error": "toolCalls is not a list",
+                "value": str(raw)[:200],
+            },
+        )
+        return None
     result: list[dict[str, Any]] = []
     for tc in raw:
+        if not isinstance(tc, dict):
+            log.warning(
+                "tool_call_parse",
+                {
+                    "event": "tool_call_parse",
+                    "error": "tool call entry is not a dict",
+                    "value": str(tc)[:200],
+                },
+            )
+            continue
         fn = tc.get("function", {})
+        if not isinstance(fn, dict):
+            fn = {}
+        arguments = fn.get("arguments", "{}")
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments)
         result.append(
             {
                 "id": tc.get("id", f"call_{uuid.uuid4().hex[:8]}"),
                 "type": "function",
                 "function": {
                     "name": fn.get("name", ""),
-                    "arguments": fn.get("arguments", "{}"),
+                    "arguments": arguments,
                 },
             }
         )
@@ -222,9 +247,19 @@ def _parse_tool_calls_from_content(
 
     result: list[dict[str, Any]] = []
     for tc in raw_calls:
+        if not isinstance(tc, dict):
+            log.warning(
+                "tool_call_parse",
+                {
+                    "event": "tool_call_parse",
+                    "error": "tool_calls entry is not a dict",
+                    "value": str(tc)[:200],
+                },
+            )
+            continue
         name = tc.get("name", "")
         arguments = tc.get("arguments", {})
-        if isinstance(arguments, dict):
+        if not isinstance(arguments, str):
             arguments = json.dumps(arguments)
         result.append(
             {
@@ -267,7 +302,7 @@ def _fold_tool_results(
     lines: list[str] = []
     for msg in tool_messages:
         name = id_to_name.get(msg.tool_call_id or "", msg.tool_call_id or "unknown")
-        lines.append(f"Tool result for `{name}`:\n{msg.content}")
+        lines.append(f"Tool result for `{name}`:\n{msg.content or ''}")
     return {"role": "user", "content": "\n\n".join(lines)}
 
 
