@@ -329,7 +329,7 @@ def _translate_messages_for_upstream(
     while i < len(messages):
         msg = messages[i]
 
-        if msg.role == "system":
+        if msg.role in ("system", "developer"):
             content = msg.content or ""
             if not injected:
                 content = tool_instructions + "\n\n" + content
@@ -507,7 +507,10 @@ async def proxy_chat(
             payload["tool_choice"] = request.tool_choice
     else:
         payload["messages"] = [
-            m.model_dump(exclude_none=True) for m in request.messages
+            {**m.model_dump(exclude_none=True), "role": "system"}
+            if m.role == "developer"
+            else m.model_dump(exclude_none=True)
+            for m in request.messages
         ]
 
     if _DEBUG:
@@ -516,9 +519,18 @@ async def proxy_chat(
     if request.stream:
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
 
-        # When tools are present use SSE comment keepalives — tool call deltas
-        # must not be mixed with <think> text content.
-        use_think = not request.tools
+        # When tools are present, or when this is an OpenWebUI tool-selection
+        # routing call (system/developer prompt starts with "Available Tools:"),
+        # skip the <think> wrapper — it would corrupt JSON-only responses.
+        def _is_tool_selection() -> bool:
+            for msg in request.messages:
+                if msg.role in ("system", "developer") and (
+                    msg.content or ""
+                ).startswith("Available Tools:"):
+                    return True
+            return False
+
+        use_think = not request.tools and not _is_tool_selection()
 
         async def sse():
             loop = asyncio.get_running_loop()
