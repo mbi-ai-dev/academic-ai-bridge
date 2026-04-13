@@ -365,6 +365,33 @@ def _translate_messages_for_upstream(
     return out
 
 
+def _normalize_roles(messages: list[Message]) -> list[dict[str, Any]]:
+    """Convert messages to only 'user'/'assistant' roles accepted by the upstream.
+
+    'system' and 'developer' messages are folded into the content of the next
+    'user' message.  If no user message follows, they become a 'user' message.
+    """
+    out: list[dict[str, Any]] = []
+    pending: list[str] = []
+    for msg in messages:
+        if msg.role in ("system", "developer"):
+            pending.append(msg.content or "")
+        elif msg.role == "user":
+            content = msg.content or ""
+            if pending:
+                content = "\n\n".join(pending) + "\n\n" + content
+                pending = []
+            out.append({"role": "user", "content": content})
+        else:
+            if pending:
+                out.append({"role": "user", "content": "\n\n".join(pending)})
+                pending = []
+            out.append({"role": msg.role, "content": msg.content or ""})
+    if pending:
+        out.append({"role": "user", "content": "\n\n".join(pending)})
+    return out
+
+
 def get_credentials(
     authorization: Annotated[str | None, Header(description="Bearer token")] = None,
     x_client_id: Annotated[
@@ -506,12 +533,7 @@ async def proxy_chat(
         if request.tool_choice is not None:
             payload["tool_choice"] = request.tool_choice
     else:
-        payload["messages"] = [
-            {**m.model_dump(exclude_none=True), "role": "system"}
-            if m.role == "developer"
-            else m.model_dump(exclude_none=True)
-            for m in request.messages
-        ]
+        payload["messages"] = _normalize_roles(request.messages)
 
     if _DEBUG:
         log.info("debug_request", {"event": "debug_request", "payload": payload})
