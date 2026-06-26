@@ -1,9 +1,7 @@
 #!/bin/bash -x
 
-curl http://bridge-blau.1251000.xyz/v1/chat/completions \
-  -H "Authorization: Bearer $BRIDGE_TOKEN" \
-  -H "X-Client-ID: $CLIENT_ID" \
-  -H "X-Client-Secret: $CLIENT_SECRET" \
+curl -v https://aai-bridge.mbi-ai.dev/v1/chat/completions \
+  -H "Authorization: Bearer $AAI_BRIDGE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "gpt-4o",

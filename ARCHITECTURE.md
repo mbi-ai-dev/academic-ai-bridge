@@ -6,16 +6,14 @@ The bridge translates [OpenAI-compatible](https://platform.openai.com/docs/api-r
 OpenCode / any OpenAI-compatible client
         │
         │  POST /v1/chat/completions
-        │  Authorization: Bearer <token>
-        │  X-Client-ID: <user's own id>        ← optional, see Credentials
-        │  X-Client-Secret: <user's own secret> ← optional, see Credentials
+        │  Authorization: Bearer <bridge-api-key>
         ▼
 academic-ai-bridge   (this service, port 5001)
         │
         │  POST /api/v1/llm/chat
-        │  X-Client-ID / X-Client-Secret  (forwarded unchanged)
+        │  X-Client-ID / X-Client-Secret  (fixed, from AAI_BRIDGE_CLIENT_ID / AAI_BRIDGE_CLIENT_SECRET)
         ▼
-Academic AI LLM API  (authenticates each user independently)
+Academic AI LLM API
 ```
 
 The bridge maps the university response schema back to the OpenAI schema so that any OpenAI-compatible client works transparently.
@@ -24,44 +22,24 @@ The bridge maps the university response schema back to the OpenAI schema so that
 
 ## Credentials
 
-University credentials are passed **per-request**. Each user uses their own pair — the bridge never stores or caches them.
+The bridge holds a single fixed pair of upstream credentials — `AAI_BRIDGE_CLIENT_ID` and `AAI_BRIDGE_CLIENT_SECRET` — set at deployment time as environment variables. All requests to the upstream API are made with these credentials; clients never supply or see them.
 
-Two delivery formats are supported:
+Client access is controlled by the optional gateway key (`AAI_BRIDGE_API_KEY`, see below).
 
-**1. Separate headers** (preferred when the client supports custom headers)
-
-```http
-X-Client-ID: <id>
-X-Client-Secret: <secret>
-Authorization: Bearer <api_key>   # only required when ACADEMIC_BRIDGE_API_KEY is set
-```
-
-**2. Extended bearer token** (for clients that can only set `Authorization`)
-
-```http
-Authorization: Bearer <api_key>;ID:<client_id>;SECRET:<client_secret>
-```
-
-The `<api_key>` segment may be empty when the bridge has no gateway key:
-
-```http
-Authorization: Bearer ;ID:<client_id>;SECRET:<client_secret>
-```
-
-The bridge parses the semicolon-delimited segments and extracts the credentials before forwarding the request upstream.
-
-- ✅ **Multi-user** — every caller authenticates with their own credentials
-- ✅ **No server secrets** — the container/process holds nothing sensitive
-- ✅ **Full audit trail** — the university API sees each user's own ID
-- ✅ **TLS-protected** — Cloudflare Tunnel / OpenShift Route ensures credentials travel over HTTPS only
+- ✅ **Credentials never leave the server** — only the bridge process holds them
+- ✅ **TLS-protected** — Cloudflare Tunnel / OpenShift Route ensures all traffic travels over HTTPS
 
 ---
 
 ## Optional gateway key
 
-Setting the `ACADEMIC_BRIDGE_API_KEY` environment variable activates a simple access gate: every request must carry a matching bearer token. This is useful when the bridge is exposed on a public URL and you want to restrict it to known clients (e.g. your team) without deploying a full auth service.
+Setting the `AAI_BRIDGE_API_KEY` environment variable activates a simple access gate: every request must carry a matching bearer token:
 
-When the extended bearer format is used, the first semicolon-delimited segment is validated as the gateway key.
+```http
+Authorization: Bearer <bridge-api-key>
+```
+
+This is useful when the bridge is exposed on a public URL and you want to restrict it to known clients (e.g. your team) without deploying a full auth service. When `AAI_BRIDGE_API_KEY` is unset, the check is skipped (useful for local development).
 
 ---
 
@@ -152,16 +130,19 @@ client ◀── data: [DONE]
 
 ## Timeout
 
-The upstream timeout defaults to **300 seconds** (5 minutes), which is sufficient for slow reasoning models (o3) and heavy code-generation tasks. It is configurable via the `ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT` environment variable. During streaming, heartbeat chunks are emitted every 10 seconds so the client receives continuous feedback regardless of how long the upstream takes.
+The upstream timeout defaults to **300 seconds** (5 minutes), which is sufficient for slow reasoning models (o3) and heavy code-generation tasks. It is configurable via the `AAI_BRIDGE_UPSTREAM_TIMEOUT` environment variable. During streaming, heartbeat chunks are emitted every 10 seconds so the client receives continuous feedback regardless of how long the upstream takes.
 
 ---
 
 ## Configuration reference
 
-| Variable                          | Default                          | Description                                                            |
-| --------------------------------- | -------------------------------- | ---------------------------------------------------------------------- |
-| `ACADEMIC_BRIDGE_BASE_URL`        | production URL                   | Base URL of the upstream API                                           |
-| `ACADEMIC_BRIDGE_TARGET_URL`      | `<BASE_URL>/api/v1/llm/chat`     | Chat endpoint                                                          |
-| `ACADEMIC_BRIDGE_MODELS_URL`      | `<BASE_URL>/api/v1/llm/models`   | Models endpoint                                                        |
-| `ACADEMIC_BRIDGE_API_KEY`         | *(unset)*                        | Gateway key; when set all requests must supply it as a bearer token    |
-| `ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT`| `300`                            | Upstream response timeout in seconds                                   |
+| Variable                      | Default                        | Description                                                         |
+| ----------------------------- | ------------------------------ | ------------------------------------------------------------------- |
+| `AAI_BRIDGE_BASE_URL`         | production URL                 | Base URL of the upstream API                                        |
+| `AAI_BRIDGE_TARGET_URL`       | `<BASE_URL>/api/v1/llm/chat`   | Chat endpoint                                                       |
+| `AAI_BRIDGE_MODELS_URL`       | `<BASE_URL>/api/v1/llm/models` | Models endpoint                                                     |
+| `AAI_BRIDGE_CLIENT_ID`        | *(required)*                   | Fixed upstream client ID, set at deployment time                    |
+| `AAI_BRIDGE_CLIENT_SECRET`    | *(required)*                   | Fixed upstream client secret, set at deployment time                |
+| `AAI_BRIDGE_API_KEY`          | *(unset)*                      | Gateway key; when set all requests must supply it as a bearer token |
+| `AAI_BRIDGE_UPSTREAM_TIMEOUT` | `300`                          | Upstream response timeout in seconds                                |
+| `AAI_BRIDGE_DEBUG`            | *(unset)*                      | Set to `1` or `true` to log full request/response payloads         |

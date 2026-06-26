@@ -2,25 +2,34 @@
 # SPDX-License-Identifier: MIT
 
 """
-Tests for mbi_academic_ai_bridge.main
+Tests for academic_ai_bridge.main
 
 Strategy
 --------
 - Use FastAPI's built-in TestClient (synchronous, runs the ASGI app in-process).
 - Mock outbound httpx calls with respx so the real university API is never contacted.
 - Cover:
-    1. Happy path – full schema translation from university response → OpenAI response.
-    2. Optional fields – finishReason and usage absent in university response.
-    3. Credential forwarding – caller-supplied X-Client-ID/Secret reach the upstream.
-    4. Multiple users – different credentials are forwarded independently.
-    5. Upstream 4xx – HTTPStatusError is mapped to the same HTTP status code.
-    6. Upstream 5xx – same mapping.
-    7. Network error – unexpected exception becomes HTTP 500.
-    8. Request validation – missing required fields returns HTTP 422.
-    9. Auth – missing X-Client-ID or X-Client-Secret returns HTTP 401.
-   10. Credential formats – separate headers, extended bearer token (with/without API key).
+    1.  Happy path – full schema translation from university response → OpenAI response.
+    2.  Optional fields – finishReason and usage absent in university response.
+    3.  Upstream credentials – env-loaded CLIENT_ID and CLIENT_SECRET are forwarded
+        to the upstream as X-CLIENT-ID / X-CLIENT-SECRET custom headers.
+    4.  Upstream 4xx – HTTPStatusError is mapped to the same HTTP status code.
+    5.  Upstream 5xx – same mapping.
+    6.  Network error – unexpected exception becomes HTTP 500.
+    7.  Request validation – missing required fields returns HTTP 422.
+    8.  Auth – client-facing bearer token gate (when API_KEY is set).
+    9.  Retry – transient upstream errors are retried; non-transient errors are not.
+   10.  Tool calling – prompt-injected tool calls; tools/tool_choice are NOT forwarded
+        to the upstream; tool results are folded into user messages (streaming, multi-turn).
+   11.  JSON parser – robust 4-stage extraction (fence variants, trailing prose,
+        Mistral newlines, unknown type field).
+   12.  Role alternation – consecutive same-role messages are merged; system/developer
+        messages are folded into the next user message (upstream only accepts
+        'user' and 'assistant' roles).
+   13.  Model-specific payload – maxCompletionTokens only for gpt-* models.
 """
 
+import asyncio
 import json
 import unittest.mock
 import respx
@@ -28,22 +37,27 @@ import httpx
 from fastapi.testclient import TestClient
 from typing import Dict, Any
 
-from academic_ai_bridge.main import app, TARGET_URL
+import academic_ai_bridge.main as _main
 
-# ---------------------------------------------------------------------------
-# Fixtures / helpers
-# ---------------------------------------------------------------------------
+# Set env-based credentials for all tests
+_main.CLIENT_ID = "test-client-id"
+_main.CLIENT_SECRET = "test-secret"
+_main.API_KEY = ""  # disable the bearer-token gate for all non-auth tests
+
+from academic_ai_bridge.main import (  # noqa: E402
+    app,
+    TARGET_URL,
+    _parse_tool_calls_from_content,
+    _normalize_roles,
+    _merge_consecutive_roles,
+    Message,
+)
 
 CLIENT = TestClient(app)
 
-
-def creds(
-    client_id: str = "user-id", client_secret: str = "user-secret"
-) -> Dict[str, str]:
-    """Return header dict with university credentials."""
-    return {"X-Client-ID": client_id, "X-Client-Secret": client_secret}
-    return {"X-Client-ID": client_id, "X-Client-Secret": client_secret}
-
+# ---------------------------------------------------------------------------
+# Shared fixtures
+# ---------------------------------------------------------------------------
 
 MINIMAL_REQUEST: Dict[str, Any] = {
     "model": "gpt-4o",
@@ -57,348 +71,6 @@ UNIVERSITY_RESPONSE: Dict[str, Any] = {
         "usage": {"promptTokens": 191, "completionTokens": 5, "totalTokens": 196},
     }
 }
-
-# ---------------------------------------------------------------------------
-# 1. Happy path
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_happy_path_maps_schema():
-    """University response is correctly translated to OpenAI schema."""
-    respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST, headers=creds())
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["choices"][0]["message"] == {
-        "role": "assistant",
-        "content": "Hi there!",
-    }
-    assert body["choices"][0]["finish_reason"] == "stop"
-    assert body["usage"] == {
-        "prompt_tokens": 191,
-        "completion_tokens": 5,
-        "total_tokens": 196,
-    }
-
-
-# ---------------------------------------------------------------------------
-# 2. Optional fields absent in university response
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_missing_optional_fields_use_defaults():
-    """finishReason defaults to 'stop' and usage defaults to {} when absent."""
-    respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json={"data": {"content": "OK"}})
-    )
-
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST, headers=creds())
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["choices"][0]["finish_reason"] == "stop"
-    assert body["usage"] == {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-    }
-
-
-# ---------------------------------------------------------------------------
-# 3. Caller credentials are forwarded to the upstream
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_credentials_forwarded():
-    """X-Client-ID and X-Client-Secret supplied by the caller reach the university API."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    CLIENT.post(
-        "/v1/chat/completions",
-        json=MINIMAL_REQUEST,
-        headers=creds("my-id", "my-secret"),
-    )
-
-    sent = route.calls.last.request.headers
-    assert sent["x-client-id"] == "my-id"
-    assert sent["x-client-secret"] == "my-secret"
-
-
-# ---------------------------------------------------------------------------
-# 4. Multi-user – different callers forward their own credentials independently
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_multiple_users_forward_own_credentials():
-    """Each caller's credentials are forwarded independently — no cross-contamination."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    for user_id, user_secret in [
-        ("alice-id", "alice-secret"),
-        ("bob-id", "bob-secret"),
-    ]:
-        CLIENT.post(
-            "/v1/chat/completions",
-            json=MINIMAL_REQUEST,
-            headers=creds(user_id, user_secret),
-        )
-        sent = route.calls.last.request.headers
-        assert sent["x-client-id"] == user_id
-        assert sent["x-client-secret"] == user_secret
-
-
-# ---------------------------------------------------------------------------
-# 5. Payload is forwarded verbatim
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_payload_forwarded():
-    """model, messages, and temperature are forwarded to the upstream API."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    CLIENT.post(
-        "/v1/chat/completions",
-        json={**MINIMAL_REQUEST, "temperature": 0.3},
-        headers=creds(),
-    )
-
-    sent = json.loads(route.calls.last.request.content)
-    assert sent["model"] == "gpt-4o"
-    assert sent["messages"] == [{"role": "user", "content": "Hello"}]
-    assert sent["temperature"] == 0.3
-
-
-# ---------------------------------------------------------------------------
-# 6. Upstream 4xx → same status code
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_upstream_401_raises_401():
-    """An upstream 401 (bad credentials) is propagated as HTTP 401."""
-    respx.post(TARGET_URL).mock(return_value=httpx.Response(401, text="Unauthorized"))
-
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST, headers=creds())
-
-    assert resp.status_code == 401
-    assert "University API error" in resp.json()["detail"]
-
-
-@respx.mock
-def test_upstream_403_raises_403():
-    """An upstream 403 (forbidden) is propagated as HTTP 403."""
-    respx.post(TARGET_URL).mock(return_value=httpx.Response(403, text="Forbidden"))
-
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST, headers=creds())
-
-    assert resp.status_code == 403
-
-
-# ---------------------------------------------------------------------------
-# 7. Upstream 5xx → same status code
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_upstream_503_raises_503():
-    """An upstream 503 is propagated as HTTP 503."""
-    respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(503, text="Service Unavailable")
-    )
-
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST, headers=creds())
-
-    assert resp.status_code == 503
-
-
-# ---------------------------------------------------------------------------
-# 8. Network / unexpected error → 500
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_network_error_raises_500():
-    """A network-level error (e.g. DNS failure) becomes HTTP 500."""
-    respx.post(TARGET_URL).mock(side_effect=httpx.ConnectError("unreachable"))
-
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST, headers=creds())
-
-    assert resp.status_code == 500
-
-
-# ---------------------------------------------------------------------------
-# 9. Request / header validation
-# ---------------------------------------------------------------------------
-
-
-def test_missing_messages_returns_422():
-    """Omitting the required 'messages' field returns HTTP 422."""
-    resp = CLIENT.post(
-        "/v1/chat/completions", json={"model": "gpt-4o"}, headers=creds()
-    )
-    assert resp.status_code == 422
-
-
-def test_missing_model_returns_422():
-    """Omitting the required 'model' field returns HTTP 422."""
-    resp = CLIENT.post(
-        "/v1/chat/completions",
-        json={"messages": [{"role": "user", "content": "hi"}]},
-        headers=creds(),
-    )
-    assert resp.status_code == 422
-
-
-def test_missing_client_id_returns_401():
-    """Omitting X-Client-ID returns HTTP 401 (missing credentials)."""
-    resp = CLIENT.post(
-        "/v1/chat/completions",
-        json=MINIMAL_REQUEST,
-        headers={"X-Client-Secret": "some-secret"},
-    )
-    assert resp.status_code == 401
-
-
-def test_missing_client_secret_returns_401():
-    """Omitting X-Client-Secret returns HTTP 401 (missing credentials)."""
-    resp = CLIENT.post(
-        "/v1/chat/completions",
-        json=MINIMAL_REQUEST,
-        headers={"X-Client-ID": "some-id"},
-    )
-    assert resp.status_code == 401
-
-
-def test_missing_both_credentials_returns_401():
-    """Omitting both credential headers returns HTTP 401."""
-    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
-    assert resp.status_code == 401
-
-
-# ---------------------------------------------------------------------------
-# 10. Credential formats
-# ---------------------------------------------------------------------------
-
-
-@respx.mock
-def test_credentials_via_separate_headers():
-    """Format 1: X-Client-ID and X-Client-Secret headers are forwarded upstream."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    CLIENT.post(
-        "/v1/chat/completions",
-        json=MINIMAL_REQUEST,
-        headers={"X-Client-ID": "hdr-id", "X-Client-Secret": "hdr-secret"},
-    )
-
-    sent = route.calls.last.request.headers
-    assert sent["x-client-id"] == "hdr-id"
-    assert sent["x-client-secret"] == "hdr-secret"
-
-
-@respx.mock
-def test_credentials_via_extended_bearer_token_with_api_key():
-    """Format 2a: credentials embedded in bearer token with an API key segment."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    import academic_ai_bridge.main as main_module  # type: ignore[import]
-
-    with unittest.mock.patch.object(main_module, "API_KEY", "gateway-key"):
-        resp = CLIENT.post(
-            "/v1/chat/completions",
-            json=MINIMAL_REQUEST,
-            headers={"Authorization": "Bearer gateway-key;ID:tok-id;SECRET:tok-secret"},
-        )
-
-    assert resp.status_code == 200
-    sent = route.calls.last.request.headers
-    assert sent["x-client-id"] == "tok-id"
-    assert sent["x-client-secret"] == "tok-secret"
-
-
-@respx.mock
-def test_credentials_via_extended_bearer_token_without_api_key():
-    """Format 2b: credentials embedded in bearer token with no API key prefix."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    resp = CLIENT.post(
-        "/v1/chat/completions",
-        json=MINIMAL_REQUEST,
-        headers={"Authorization": "Bearer ID:tok-id;SECRET:tok-secret"},
-    )
-
-    assert resp.status_code == 200
-    sent = route.calls.last.request.headers
-    assert sent["x-client-id"] == "tok-id"
-    assert sent["x-client-secret"] == "tok-secret"
-
-
-@respx.mock
-def test_extended_bearer_token_wrong_api_key_returns_401():
-    """Format 2 with a wrong API key segment is rejected with HTTP 401."""
-    respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    import academic_ai_bridge.main as main_module  # type: ignore[import]
-
-    with unittest.mock.patch.object(main_module, "API_KEY", "correct-key"):
-        resp = CLIENT.post(
-            "/v1/chat/completions",
-            json=MINIMAL_REQUEST,
-            headers={"Authorization": "Bearer wrong-key;ID:tok-id;SECRET:tok-secret"},
-        )
-
-    assert resp.status_code == 401
-
-
-@respx.mock
-def test_separate_headers_override_bearer_token_credentials():
-    """X-Client-ID/Secret headers take precedence over bearer-token-embedded credentials."""
-    route = respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
-    )
-
-    resp = CLIENT.post(
-        "/v1/chat/completions",
-        json=MINIMAL_REQUEST,
-        headers={
-            "Authorization": "Bearer ID:token-id;SECRET:token-secret",
-            "X-Client-ID": "header-id",
-            "X-Client-Secret": "header-secret",
-        },
-    )
-
-    assert resp.status_code == 200
-    sent = route.calls.last.request.headers
-    assert sent["x-client-id"] == "header-id"
-    assert sent["x-client-secret"] == "header-secret"
-
-
-# ---------------------------------------------------------------------------
-# 11. Tool calling
-# ---------------------------------------------------------------------------
 
 TOOL_DEFINITION: Dict[str, Any] = {
     "type": "function",
@@ -428,6 +100,294 @@ UNIVERSITY_TOOL_CALL_RESPONSE: Dict[str, Any] = {
     }
 }
 
+# ---------------------------------------------------------------------------
+# 1. Happy path
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_happy_path_maps_schema():
+    """University response is correctly translated to OpenAI schema."""
+    respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["choices"][0]["message"] == {
+        "role": "assistant",
+        "content": "Hi there!",
+    }
+    assert body["choices"][0]["finish_reason"] == "stop"
+    assert body["usage"] == {
+        "prompt_tokens": 191,
+        "completion_tokens": 5,
+        "total_tokens": 196,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 2. Optional fields absent in university response
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_missing_optional_fields_use_defaults():
+    """finishReason defaults to 'stop' and usage defaults to zeros when absent."""
+    respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json={"data": {"content": "OK"}})
+    )
+
+    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["choices"][0]["finish_reason"] == "stop"
+    assert body["usage"] == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Upstream credentials are forwarded from env vars
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_env_credentials_forwarded_to_upstream():
+    """Env-loaded CLIENT_ID and CLIENT_SECRET are forwarded to the upstream API
+    as custom X-CLIENT-ID and X-CLIENT-SECRET headers."""
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    sent = route.calls.last.request.headers
+    assert sent["x-client-id"] == "test-client-id"
+    assert sent["x-client-secret"] == "test-secret"
+
+
+@respx.mock
+def test_payload_forwarded():
+    """model, messages, and temperature are forwarded to the upstream API."""
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    CLIENT.post(
+        "/v1/chat/completions",
+        json={**MINIMAL_REQUEST, "temperature": 0.3},
+    )
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["model"] == "gpt-4o"
+    assert sent["messages"] == [{"role": "user", "content": "Hello"}]
+    assert sent["temperature"] == 0.3
+
+
+# ---------------------------------------------------------------------------
+# 4. Upstream 4xx → same status code
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_upstream_401_raises_401():
+    """An upstream 401 that persists through all retries is propagated as HTTP 401."""
+    # Need 3 consecutive 401s to exhaust retries
+    responses = iter(
+        [
+            httpx.Response(401, text="Unauthorized"),
+            httpx.Response(401, text="Unauthorized"),
+            httpx.Response(401, text="Unauthorized"),
+        ]
+    )
+
+    async def _no_sleep(_delay):
+        pass
+
+    respx.post(TARGET_URL).mock(side_effect=lambda req: next(responses))
+
+    with unittest.mock.patch.object(asyncio, "sleep", _no_sleep):
+        resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 401
+    assert "University API error" in resp.json()["detail"]
+
+
+@respx.mock
+def test_upstream_403_raises_403():
+    """An upstream 403 (forbidden) is propagated immediately without retry."""
+    respx.post(TARGET_URL).mock(return_value=httpx.Response(403, text="Forbidden"))
+
+    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# 5. Upstream 5xx → same status code
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_upstream_503_raises_503():
+    """An upstream 503 that persists through all retries is propagated as HTTP 503."""
+    responses = iter(
+        [
+            httpx.Response(503, text="Service Unavailable"),
+            httpx.Response(503, text="Service Unavailable"),
+            httpx.Response(503, text="Service Unavailable"),
+        ]
+    )
+
+    async def _no_sleep(_delay):
+        pass
+
+    respx.post(TARGET_URL).mock(side_effect=lambda req: next(responses))
+
+    with unittest.mock.patch.object(asyncio, "sleep", _no_sleep):
+        resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# 6. Network / unexpected error → 500
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_network_error_raises_500():
+    """A network-level error (e.g. DNS failure) becomes HTTP 500."""
+    respx.post(TARGET_URL).mock(side_effect=httpx.ConnectError("unreachable"))
+
+    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 500
+
+
+# ---------------------------------------------------------------------------
+# 7. Request validation
+# ---------------------------------------------------------------------------
+
+
+def test_missing_messages_returns_422():
+    """Omitting the required 'messages' field returns HTTP 422."""
+    resp = CLIENT.post("/v1/chat/completions", json={"model": "gpt-4o"})
+    assert resp.status_code == 422
+
+
+def test_missing_model_returns_422():
+    """Omitting the required 'model' field returns HTTP 422."""
+    resp = CLIENT.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# 8. Auth — bearer token gate
+# ---------------------------------------------------------------------------
+
+
+def test_no_bearer_token_when_no_api_key_accepted():
+    """When ACADEMIC_BRIDGE_API_KEY is unset, requests without a token succeed."""
+    with unittest.mock.patch.object(_main, "API_KEY", ""):
+        with respx.mock:
+            respx.post(TARGET_URL).mock(
+                return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+            )
+            resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+    assert resp.status_code == 200
+
+
+def test_valid_bearer_token_accepted():
+    """A correct bearer token passes the gate when API_KEY is set."""
+    with unittest.mock.patch.object(_main, "API_KEY", "secret"):
+        with respx.mock:
+            respx.post(TARGET_URL).mock(
+                return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+            )
+            resp = CLIENT.post(
+                "/v1/chat/completions",
+                json=MINIMAL_REQUEST,
+                headers={"Authorization": "Bearer secret"},
+            )
+    assert resp.status_code == 200
+
+
+def test_invalid_bearer_token_returns_401():
+    """A wrong bearer token is rejected with HTTP 401."""
+    with unittest.mock.patch.object(_main, "API_KEY", "correct-key"):
+        resp = CLIENT.post(
+            "/v1/chat/completions",
+            json=MINIMAL_REQUEST,
+            headers={"Authorization": "Bearer wrong-key"},
+        )
+    assert resp.status_code == 401
+
+
+def test_missing_bearer_token_when_api_key_set_returns_401():
+    """Omitting the bearer token when API_KEY is set returns HTTP 401."""
+    with unittest.mock.patch.object(_main, "API_KEY", "required-key"):
+        resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+    assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# 9. Retry behaviour
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_retry_succeeds_after_transient_401():
+    """A single upstream 401 is retried; success on the second attempt returns 200."""
+    responses = iter(
+        [
+            httpx.Response(401, text="Rate limited"),
+            httpx.Response(200, json=UNIVERSITY_RESPONSE),
+        ]
+    )
+
+    async def _no_sleep(_delay):
+        pass
+
+    respx.post(TARGET_URL).mock(side_effect=lambda req: next(responses))
+
+    with unittest.mock.patch.object(asyncio, "sleep", _no_sleep):
+        resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 200
+    assert resp.json()["choices"][0]["message"]["content"] == "Hi there!"
+
+
+@respx.mock
+def test_non_retryable_400_surfaces_immediately():
+    """A 400 Bad Request is not retried and surfaces immediately."""
+    call_count = [0]
+
+    def _once(req):
+        call_count[0] += 1
+        return httpx.Response(400, text="Bad Request")
+
+    respx.post(TARGET_URL).mock(side_effect=_once)
+
+    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 400
+    assert call_count[0] == 1  # no retry
+
+
+# ---------------------------------------------------------------------------
+# 10. Tool calling
+# ---------------------------------------------------------------------------
+
 
 @respx.mock
 def test_tool_call_response_schema():
@@ -439,7 +399,6 @@ def test_tool_call_response_schema():
     resp = CLIENT.post(
         "/v1/chat/completions",
         json={**MINIMAL_REQUEST, "tools": [TOOL_DEFINITION]},
-        headers=creds(),
     )
 
     assert resp.status_code == 200
@@ -475,7 +434,6 @@ def test_tool_call_response_snake_case_key():
     resp = CLIENT.post(
         "/v1/chat/completions",
         json={**MINIMAL_REQUEST, "tools": [TOOL_DEFINITION]},
-        headers=creds(),
     )
 
     assert resp.status_code == 200
@@ -485,8 +443,8 @@ def test_tool_call_response_snake_case_key():
 
 
 @respx.mock
-def test_tools_forwarded_to_upstream():
-    """Tool definitions and tool_choice are forwarded verbatim to the upstream API."""
+def test_tools_not_forwarded_to_upstream():
+    """Tool definitions and tool_choice are NOT forwarded — they are prompt-injected."""
     route = respx.post(TARGET_URL).mock(
         return_value=httpx.Response(200, json=UNIVERSITY_TOOL_CALL_RESPONSE)
     )
@@ -494,17 +452,16 @@ def test_tools_forwarded_to_upstream():
     CLIENT.post(
         "/v1/chat/completions",
         json={**MINIMAL_REQUEST, "tools": [TOOL_DEFINITION], "tool_choice": "auto"},
-        headers=creds(),
     )
 
     sent = json.loads(route.calls.last.request.content)
-    assert sent["tools"][0]["function"]["name"] == "get_weather"
-    assert sent["tool_choice"] == "auto"
+    assert "tools" not in sent
+    assert "tool_choice" not in sent
 
 
 @respx.mock
-def test_tool_result_message_forwarded():
-    """A tool-result follow-up (role=tool) is forwarded correctly to the upstream."""
+def test_tool_result_message_folded_into_user():
+    """A tool-result follow-up (role=tool) is folded into a user message for the upstream."""
     route = respx.post(TARGET_URL).mock(
         return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
     )
@@ -534,15 +491,18 @@ def test_tool_result_message_forwarded():
 
     CLIENT.post(
         "/v1/chat/completions",
-        json={"model": "gpt-4o", "messages": messages},
-        headers=creds(),
+        json={"model": "gpt-4o", "messages": messages, "tools": [TOOL_DEFINITION]},
     )
 
     sent = json.loads(route.calls.last.request.content)
-    tool_msg = sent["messages"][2]
-    assert tool_msg["role"] == "tool"
-    assert tool_msg["tool_call_id"] == "call_abc123"
-    assert tool_msg["content"] == "Sunny, 22°C"
+    roles = [m["role"] for m in sent["messages"]]
+    # upstream only receives 'user' and 'assistant' — no 'tool' role
+    assert "tool" not in roles
+    # tool result must appear in a user message
+    user_contents = " ".join(
+        m["content"] for m in sent["messages"] if m["role"] == "user"
+    )
+    assert "Sunny, 22°C" in user_contents
 
 
 @respx.mock
@@ -555,16 +515,13 @@ def test_streaming_tool_call_no_think_wrapper():
     resp = CLIENT.post(
         "/v1/chat/completions",
         json={**MINIMAL_REQUEST, "stream": True, "tools": [TOOL_DEFINITION]},
-        headers=creds(),
     )
 
     assert resp.status_code == 200
     raw = resp.text
 
-    # No <think> block when tools are in play
     assert "<think>" not in raw
 
-    # Collect data events
     events = [
         json.loads(line[len("data: ") :])
         for line in raw.splitlines()
@@ -582,3 +539,205 @@ def test_streaming_tool_call_no_think_wrapper():
         (e for e in events if e["choices"][0]["finish_reason"] == "tool_calls"), None
     )
     assert finish_event is not None
+
+
+# ---------------------------------------------------------------------------
+# 11. JSON parser — robust 4-stage extraction
+# ---------------------------------------------------------------------------
+
+
+def _make_tool_content(extra_type: str | None = None) -> str:
+    """Build a fenced tool-call block, optionally with a non-standard type field."""
+    tc: Dict[str, Any] = {"name": "get_weather", "arguments": {"location": "Vienna"}}
+    if extra_type is not None:
+        tc["type"] = extra_type
+    return "```json\n{}\n```".format(json.dumps({"tool_calls": [tc]}))
+
+
+def test_json_parser_standard_fence():
+    """Standard ```json fence is parsed correctly."""
+    content = _make_tool_content()
+    calls, cleaned = _parse_tool_calls_from_content(content)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "get_weather"
+    assert cleaned == ""
+
+
+def test_json_parser_non_json_fence_tag():
+    """Fence with a non-json tag (e.g. ```python) is also accepted."""
+    inner = json.dumps(
+        {"tool_calls": [{"name": "get_weather", "arguments": {"location": "Graz"}}]}
+    )
+    content = f"```python\n{inner}\n```"
+    calls, cleaned = _parse_tool_calls_from_content(content)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "get_weather"
+
+
+def test_json_parser_no_fence():
+    """Raw JSON without fences is extracted via balanced-brace scan."""
+    inner = json.dumps(
+        {"tool_calls": [{"name": "get_weather", "arguments": {"location": "Linz"}}]}
+    )
+    calls, _ = _parse_tool_calls_from_content(inner)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "get_weather"
+
+
+def test_json_parser_trailing_prose():
+    """JSON followed by trailing text is still extracted correctly."""
+    inner = json.dumps({"tool_calls": [{"name": "get_weather", "arguments": {}}]})
+    content = inner + "\n\nI will now call the tool."
+    calls, _ = _parse_tool_calls_from_content(content)
+    assert calls is not None
+
+
+def test_json_parser_mistral_literal_newlines():
+    """Mistral sometimes embeds literal newlines inside JSON strings; parser fixes them."""
+    # Build JSON with a literal newline inside an argument value
+    raw = '{"tool_calls": [{"name": "get_weather", "arguments": {"location": "Vi\nenna"}}]}'
+    content = f"```json\n{raw}\n```"
+    calls, _ = _parse_tool_calls_from_content(content)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "get_weather"
+
+
+def test_json_parser_unknown_type_field_accepted():
+    """Tool entries with non-standard 'type' (e.g. 'bash') are still accepted."""
+    content = _make_tool_content(extra_type="bash")
+    calls, _ = _parse_tool_calls_from_content(content)
+    assert calls is not None
+    assert calls[0]["function"]["name"] == "get_weather"
+
+
+def test_json_parser_no_tool_calls_returns_none():
+    """Content without a tool_calls key returns (None, original_content)."""
+    content = "Here is the weather: 18°C, sunny."
+    calls, returned = _parse_tool_calls_from_content(content)
+    assert calls is None
+    assert returned == content
+
+
+def test_json_parser_text_before_and_after_fence():
+    """Text outside the fence is returned as cleaned_content."""
+    inner = json.dumps({"tool_calls": [{"name": "get_weather", "arguments": {}}]})
+    content = f"Sure thing!\n```json\n{inner}\n```\nDone."
+    calls, cleaned = _parse_tool_calls_from_content(content)
+    assert calls is not None
+    assert "Sure thing!" in cleaned
+    assert "Done." in cleaned
+    assert "tool_calls" not in cleaned
+
+
+# ---------------------------------------------------------------------------
+# 12. Role alternation
+# ---------------------------------------------------------------------------
+
+
+def test_merge_consecutive_roles_joins_same_role():
+    """Adjacent messages with the same role are merged with \\n\\n."""
+    messages = [
+        {"role": "user", "content": "Part 1"},
+        {"role": "user", "content": "Part 2"},
+        {"role": "assistant", "content": "Answer"},
+    ]
+    result = _merge_consecutive_roles(messages)
+    assert len(result) == 2
+    assert result[0]["content"] == "Part 1\n\nPart 2"
+    assert result[1]["content"] == "Answer"
+
+
+def test_merge_consecutive_roles_no_change_when_alternating():
+    """Properly alternating messages are returned unchanged."""
+    messages = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello"},
+        {"role": "user", "content": "Bye"},
+    ]
+    result = _merge_consecutive_roles(messages)
+    assert result == messages
+
+
+def test_normalize_roles_merges_consecutive():
+    """Two consecutive user messages after translation are merged."""
+    msgs = [
+        Message(role="system", content="You are helpful."),
+        Message(role="user", content="Q1"),
+        Message(role="user", content="Q2"),
+    ]
+    out = _normalize_roles(msgs)
+    # system is folded into the first user; then two user msgs merged
+    assert len(out) == 1
+    assert out[0]["role"] == "user"
+    assert "Q1" in out[0]["content"]
+    assert "Q2" in out[0]["content"]
+
+
+@respx.mock
+def test_translate_messages_merges_consecutive_for_upstream():
+    """_translate_messages_for_upstream merges adjacent user messages before sending."""
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    # Two consecutive user messages — upstream must receive only one
+    messages = [
+        {"role": "user", "content": "First"},
+        {"role": "user", "content": "Second"},
+    ]
+    CLIENT.post(
+        "/v1/chat/completions",
+        json={"model": "gpt-4o", "messages": messages, "tools": [TOOL_DEFINITION]},
+    )
+
+    sent = json.loads(route.calls.last.request.content)
+    # After merge there must be no adjacent user messages
+    for i in range(len(sent["messages"]) - 1):
+        assert not (
+            sent["messages"][i]["role"] == sent["messages"][i + 1]["role"] == "user"
+        ), "Adjacent user messages found after translation"
+
+
+# ---------------------------------------------------------------------------
+# 13. Model-specific payload filter
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+def test_gpt_model_sends_max_completion_tokens_when_env_set():
+    """maxCompletionTokens is included for gpt-* models when the env var is set."""
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    with unittest.mock.patch.dict(
+        "os.environ",
+        {"AAI_BRIDGE_MAX_COMPLETION_TOKENS": "8000"},  # was ACADEMIC_BRIDGE_…
+    ):
+        CLIENT.post(
+            "/v1/chat/completions",
+            json={**MINIMAL_REQUEST, "model": "gpt-5"},
+        )
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent.get("maxCompletionTokens") == 8000
+
+
+@respx.mock
+def test_mistral_model_does_not_send_max_completion_tokens():
+    """maxCompletionTokens is NOT included for Mistral models."""
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    with unittest.mock.patch.dict(
+        "os.environ",
+        {"AAI_BRIDGE_MAX_COMPLETION_TOKENS": "8000"},  # was ACADEMIC_BRIDGE_…
+    ):
+        CLIENT.post(
+            "/v1/chat/completions",
+            json={**MINIMAL_REQUEST, "model": "Mistral-Large-3"},
+        )
+
+    sent = json.loads(route.calls.last.request.content)
+    assert "maxCompletionTokens" not in sent
