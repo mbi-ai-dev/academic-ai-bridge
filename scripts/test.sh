@@ -1,6 +1,6 @@
 #!/bin/bash -x
 
-curl -v https://aai-bridge.mbi-ai.dev/v1/chat/completions \
+curl -v ${BASE_URL:-"https://aai-bridge.mbi-ai.dev/v1"}/chat/completions \
   -H "Authorization: Bearer $AAI_BRIDGE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{

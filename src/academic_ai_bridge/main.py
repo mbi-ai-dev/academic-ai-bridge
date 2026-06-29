@@ -16,7 +16,7 @@ from typing import Annotated, Any, List, cast
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class _JsonFormatter(logging.Formatter):
@@ -128,6 +128,9 @@ class ChatCompletionRequest(BaseModel):
     stream: bool | None = False
     tools: List[Tool] | None = None
     tool_choice: str | dict[str, Any] | None = None
+    reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
+
+    model_config = {"populate_by_name": True}
 
 
 class ClientCredentials(BaseModel):
@@ -487,8 +490,7 @@ def _translate_messages_for_upstream(
       fenced-JSON block the model would have produced.
     - ``tool`` role messages are folded into a ``user`` message immediately
       following the preceding assistant tool-call message.
-    - ``tools`` and ``tool_choice`` are NOT forwarded — they are baked into
-      the first user message instead.
+    - ``tools`` and ``tool_choice`` are NOT forwarded — the upstream API rejects them.
     - Consecutive same-role messages are merged to satisfy the upstream's
       strict alternating-role requirement.
     """
@@ -633,8 +635,19 @@ async def proxy_chat(
 
     payload: dict[str, Any] = {
         "model": request.model,
-        "temperature": request.temperature,
     }
+    # reasoningEffort is only meaningful for GPT/Claude reasoning models.
+    # Google Gemini models reject "none" (and the field entirely for some
+    # variants), so never forward it for gemini* models.
+    supports_reasoning_effort = not request.model.startswith("gemini")
+    if supports_reasoning_effort and request.reasoning_effort is not None:
+        payload["reasoningEffort"] = request.reasoning_effort
+    # temperature is only accepted by the upstream when reasoningEffort is
+    # "none" (or not applicable, e.g. non-reasoning models). Omitting it
+    # otherwise avoids a 400 validation error for reasoning models such as
+    # gpt-5.5 / claude-opus-4-6.
+    if not supports_reasoning_effort or request.reasoning_effort in (None, "none"):
+        payload["temperature"] = request.temperature
     # maxCompletionTokens only for GPT models — Mistral rejects this parameter
     if request.model.startswith("gpt"):
         max_tokens_env = os.getenv("AAI_BRIDGE_MAX_COMPLETION_TOKENS")

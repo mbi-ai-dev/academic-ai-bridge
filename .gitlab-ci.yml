@@ -17,7 +17,7 @@ variables:
   STORAGE_DRIVER: vfs
   BUILDAH_ISOLATION: chroot
   REGISTRY: registry.cern.ch
-  IMAGE: registry.cern.ch/mbi-vienna/academic-ai-bridge
+  IMAGE: registry.cern.ch/mbi-vienna/aai-bridge
 
 # ── Lint ──────────────────────────────────────────────────────────────────────
 

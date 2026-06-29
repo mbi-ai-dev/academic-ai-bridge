@@ -1,20 +1,20 @@
-# quadlet/academic-ai-bridge.container
+# quadlet/aai-bridge.container
 #
 # Podman Quadlet unit for the Academic AI Bridge.
 #
 # Installation (rootless, per-user):
 #   mkdir -p ~/.config/containers/systemd/
-#   cp quadlet/academic-ai-bridge.container ~/.config/containers/systemd/
-#.  cp quadlet/academic-ai-bridge.secrets.example ~/.config/containers/systemd/academic-ai-bridge.secrets
+#   cp quadlet/aai-bridge.container ~/.config/containers/systemd/
+#.  cp quadlet/aai-bridge.secrets.example /run/secrets/aai-bridge.secrets
 #   systemctl --user daemon-reload
-#   systemctl --user start academic-ai-bridge.service
+#   systemctl --user start aai-bridge.service
 #
-# The generated systemd unit name is:  academic-ai-bridge.service
+# The generated systemd unit name is:  aai-bridge.service
 #
 # Useful commands:
-#   systemctl --user status academic-ai-bridge.service
-#   journalctl --user -u academic-ai-bridge.service -f
-#   systemctl --user stop academic-ai-bridge.service
+#   systemctl --user status aai-bridge.service
+#   journalctl --user -u aai-bridge.service -f
+#   systemctl --user stop aai-bridge.service
 
 [Unit]
 Description=Academic AI Bridge
@@ -23,16 +23,18 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=registry.cern.ch/mbi-vienna/academic-ai-bridge:latest
-ContainerName=academic-ai-bridge
+Image=registry.cern.ch/mbi-vienna/aai-bridge:latest
+ContainerName=aai-bridge
 
 # Upstream LLM API endpoint — override here if the URL ever changes
-# Environment=ACADEMIC_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
+# Environment=AAI_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
 
 # Load sensitive keys from a local file on the host
 # This file should contain the optional bearer token gate
-# ACADEMIC_BRIDGE_API_KEY=<your-secret-token>
-EnvironmentFile=%h/.config/containers/systemd/academic-ai-bridge.secrets
+# AAI_BRIDGE_API_KEY=<your-secret-token>
+# AAI_BRIDGE_CLIENT_ID=<acad chat client id>
+# AAI_BRIDGE_CLIENT_SECRET=<acad chat client secret>
+EnvironmentFile=/run/secrets/aai-bridge.secrets
 
 # Upstream response timeout in seconds — default 300 (5 min), sufficient for o3 / code generation
 # Environment=ACADEMIC_BRIDGE_UPSTREAM_TIMEOUT=300
