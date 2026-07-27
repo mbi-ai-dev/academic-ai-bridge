@@ -30,7 +30,7 @@ uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
 uv run bridge
 ```
 
-The server listens on `0.0.0.0:5001` by default.
+The server listens on `0.0.0.0:8000` by default.
 
 ## Running with a container
 
@@ -40,7 +40,7 @@ buildah build --file Containerfile -t mbi-academic-ai-bridge .
 # or: docker build --file Containerfile -t mbi-academic-ai-bridge .
 
 # Run
-podman run --rm -p 5001:5001 mbi-academic-ai-bridge
+podman run --rm -p 8000:8000 mbi-academic-ai-bridge
 ```
 
 Pre-built images are published to `registry.cern.ch/mbi-vienna/mbi-academic-ai-bridge` on every push to `main` and on every version tag.
@@ -52,7 +52,7 @@ The bridge is stateless — it has **no server-side secrets**. Every caller supp
 | Variable | Default | Description |
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | Interface to listen on |
-| `PORT` | `5001` | Port to listen on |
+| `PORT` | `8000` | Port to listen on |
 
 ## Code quality
 
@@ -102,7 +102,7 @@ journalctl --user -u mbi-bridge.service -f
 systemctl --user restart mbi-bridge.service
 ```
 
-The container binds to `127.0.0.1:5001` only — it is not reachable from the outside directly. Point your Cloudflare Tunnel at `http://localhost:5001`.
+The container binds to `127.0.0.1:8000` only — it is not reachable from the outside directly. Point your Cloudflare Tunnel at `http://localhost:8000`.
 
 ### Enable on boot (optional)
 
