@@ -18,6 +18,7 @@ variables:
   BUILDAH_ISOLATION: chroot
   REGISTRY: registry.cern.ch
   IMAGE: registry.cern.ch/mbi-vienna/aai-bridge
+  UV_LINK_MODE: copy
 
 # ── Lint ──────────────────────────────────────────────────────────────────────
 

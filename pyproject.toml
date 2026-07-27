@@ -28,3 +28,6 @@ dev = [
     "ruff>=0.15.7",
     "mypy>=1.19.1",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
