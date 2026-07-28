@@ -64,6 +64,11 @@ _HEARTBEAT_INTERVAL = 10.0
 # Status codes that warrant an upstream retry (rate-limit or transient server error)
 _RETRY_STATUS_CODES = frozenset((401, 429, 502, 503, 504))
 
+# Models observed to reject 'temperature' when reasoningEffort is left
+# unspecified (learned at runtime — see _is_temperature_reasoning_conflict).
+# Per-process only; resets on restart and isn't shared across replicas.
+_TEMPERATURE_REJECTING_MODELS: set[str] = set()
+
 # ---------------------------------------------------------------------------
 # HTTP client — module-scope for connection pooling
 # ---------------------------------------------------------------------------
@@ -250,11 +255,14 @@ async def _fetch_upstream(
             and "temperature" in payload
             and _is_temperature_reasoning_conflict(exc.response)
         ):
+            model = payload.get("model")
+            if isinstance(model, str):
+                _TEMPERATURE_REJECTING_MODELS.add(model)
             log.warning(
                 "temperature_reasoning_conflict",
                 {
                     "event": "temperature_reasoning_conflict",
-                    "model": payload.get("model"),
+                    "model": model,
                 },
             )
             fallback_payload = {k: v for k, v in payload.items() if k != "temperature"}
@@ -680,10 +688,19 @@ async def proxy_chat(
     if supports_reasoning_effort and request.reasoning_effort is not None:
         payload["reasoningEffort"] = request.reasoning_effort
     # temperature is only accepted by the upstream when reasoningEffort is
-    # "none" (or not applicable, e.g. non-reasoning models). Omitting it
-    # otherwise avoids a 400 validation error for reasoning models such as
-    # gpt-5.5 / claude-opus-4-6.
-    if not supports_reasoning_effort or request.reasoning_effort in (None, "none"):
+    # "none" (or not applicable, e.g. non-reasoning models). When
+    # reasoningEffort is left unspecified, some reasoning models default to a
+    # mode that rejects temperature — _fetch_upstream learns which ones via
+    # _TEMPERATURE_REJECTING_MODELS, so we skip sending it for those up front
+    # instead of paying for a doomed request on every single turn.
+    if (
+        not supports_reasoning_effort
+        or request.reasoning_effort == "none"
+        or (
+            request.reasoning_effort is None
+            and request.model not in _TEMPERATURE_REJECTING_MODELS
+        )
+    ):
         payload["temperature"] = request.temperature
     # maxCompletionTokens only for GPT models — Mistral rejects this parameter
     if request.model.startswith("gpt"):

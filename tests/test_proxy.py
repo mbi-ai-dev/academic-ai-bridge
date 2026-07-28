@@ -32,6 +32,7 @@ Strategy
 import asyncio
 import json
 import unittest.mock
+import pytest
 import respx
 import httpx
 from fastapi.testclient import TestClient
@@ -43,6 +44,16 @@ import academic_ai_bridge.main as _main
 _main.CLIENT_ID = "test-client-id"
 _main.CLIENT_SECRET = "test-secret"
 _main.API_KEY = ""  # disable the bearer-token gate for all non-auth tests
+
+
+@pytest.fixture(autouse=True)
+def _reset_temperature_rejecting_models():
+    """The bridge learns per-model temperature rejections at runtime — clear
+    that module-level cache between tests so it can't leak across them."""
+    _main._TEMPERATURE_REJECTING_MODELS.clear()
+    yield
+    _main._TEMPERATURE_REJECTING_MODELS.clear()
+
 
 from academic_ai_bridge.main import (  # noqa: E402
     app,
@@ -425,6 +436,37 @@ def test_temperature_reasoning_conflict_retried_without_temperature():
     retry_sent = json.loads(route.calls[1].request.content)
     assert "temperature" in first_sent
     assert "temperature" not in retry_sent
+
+
+def test_temperature_conflict_learned_skips_retry_next_time():
+    """Once a model has been observed to reject 'temperature', later requests
+    for that model omit it up front — a single upstream call, not two."""
+    with respx.mock:
+        respx.post(TARGET_URL).mock(
+            side_effect=[
+                httpx.Response(400, json=TEMPERATURE_REASONING_CONFLICT_RESPONSE),
+                httpx.Response(200, json=UNIVERSITY_RESPONSE),
+            ]
+        )
+        first_resp = CLIENT.post(
+            "/v1/chat/completions",
+            json={**MINIMAL_REQUEST, "model": "claude-opus-4-6"},
+        )
+        assert first_resp.status_code == 200
+
+    with respx.mock:
+        route = respx.post(TARGET_URL).mock(
+            return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+        )
+        second_resp = CLIENT.post(
+            "/v1/chat/completions",
+            json={**MINIMAL_REQUEST, "model": "claude-opus-4-6"},
+        )
+
+        assert second_resp.status_code == 200
+        assert route.call_count == 1
+        sent = json.loads(route.calls[0].request.content)
+        assert "temperature" not in sent
 
 
 @respx.mock
