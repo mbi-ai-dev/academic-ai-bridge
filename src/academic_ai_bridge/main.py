@@ -219,10 +219,47 @@ async def _post_with_retry(
     raise RuntimeError("unreachable")  # pragma: no cover
 
 
+def _is_temperature_reasoning_conflict(response: httpx.Response) -> bool:
+    """Detect the upstream's "temperature requires reasoningEffort='none'" 400.
+
+    Some models (observed for claude-opus-4-6, gpt-5.5) default to a
+    reasoning/adaptive-thinking mode when ``reasoningEffort`` is omitted, and
+    that mode rejects ``temperature``. Other models (gpt-4o, Mistral) always
+    accept ``temperature`` and reject the ``reasoningEffort`` field outright.
+    There's no way to tell which kind a model is up front — detect the
+    conflict from the error message instead of hardcoding model names, so
+    newly added reasoning models are handled automatically.
+    """
+    try:
+        message = str(
+            response.json().get("meta", {}).get("error", {}).get("message", "")
+        )
+    except ValueError:
+        return False
+    return "temperature" in message.lower() and "reasoningeffort" in message.lower()
+
+
 async def _fetch_upstream(
     headers: dict[str, str], payload: dict[str, Any]
 ) -> dict[str, Any]:
-    return await _post_with_retry(TARGET_URL, headers, payload)
+    try:
+        return await _post_with_retry(TARGET_URL, headers, payload)
+    except httpx.HTTPStatusError as exc:
+        if (
+            exc.response.status_code == 400
+            and "temperature" in payload
+            and _is_temperature_reasoning_conflict(exc.response)
+        ):
+            log.warning(
+                "temperature_reasoning_conflict",
+                {
+                    "event": "temperature_reasoning_conflict",
+                    "model": payload.get("model"),
+                },
+            )
+            fallback_payload = {k: v for k, v in payload.items() if k != "temperature"}
+            return await _post_with_retry(TARGET_URL, headers, fallback_payload)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -730,6 +767,12 @@ async def proxy_chat(
             duration_ms = round((loop.time() - t0) * 1000)
 
             if upstream_error is not None or uni_data is None:
+                if isinstance(upstream_error, httpx.HTTPStatusError):
+                    error_detail = upstream_error.response.text[:500]
+                    log_error = error_detail
+                else:
+                    error_detail = str(upstream_error)
+                    log_error = error_detail
                 log.error(
                     "chat_request",
                     {
@@ -739,14 +782,14 @@ async def proxy_chat(
                         "message_count": len(request.messages),
                         "duration_ms": duration_ms,
                         "status": "error",
-                        "error": str(upstream_error),
+                        "error": log_error,
                         "stream": True,
                     },
                 )
                 error_content = (
-                    f"</think>\n\nError: {upstream_error}"
+                    f"</think>\n\nError: {error_detail}"
                     if use_think
-                    else f"Error: {upstream_error}"
+                    else f"Error: {error_detail}"
                 )
                 yield _sse_delta(
                     completion_id,

@@ -384,6 +384,68 @@ def test_non_retryable_400_surfaces_immediately():
     assert call_count[0] == 1  # no retry
 
 
+TEMPERATURE_REASONING_CONFLICT_RESPONSE: Dict[str, Any] = {
+    "message": "API request failed",
+    "meta": {
+        "error": {
+            "internalErrorCode": 400,
+            "message": (
+                "API Client Error: Validation failed: Field 'temperature' for "
+                "model 'claude-opus-4-6' is only supported when reasoningEffort "
+                "is 'none' (adaptive thinking / reasoning modes ignore temperature)"
+            ),
+        }
+    },
+    "success": False,
+}
+
+
+@respx.mock
+def test_temperature_reasoning_conflict_retried_without_temperature():
+    """Reasoning models (e.g. claude-opus-4-6) reject 'temperature' when
+    reasoningEffort is omitted; the bridge should drop temperature and retry
+    once rather than surfacing the 400 to the client."""
+    responses = iter(
+        [
+            httpx.Response(400, json=TEMPERATURE_REASONING_CONFLICT_RESPONSE),
+            httpx.Response(200, json=UNIVERSITY_RESPONSE),
+        ]
+    )
+    route = respx.post(TARGET_URL).mock(side_effect=lambda req: next(responses))
+
+    resp = CLIENT.post(
+        "/v1/chat/completions",
+        json={**MINIMAL_REQUEST, "model": "claude-opus-4-6"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["choices"][0]["message"]["content"] == "Hi there!"
+    assert route.call_count == 2
+    first_sent = json.loads(route.calls[0].request.content)
+    retry_sent = json.loads(route.calls[1].request.content)
+    assert "temperature" in first_sent
+    assert "temperature" not in retry_sent
+
+
+@respx.mock
+def test_unrelated_400_not_treated_as_temperature_conflict():
+    """A 400 whose body doesn't mention temperature/reasoningEffort is not retried."""
+    call_count = [0]
+
+    def _once(req):
+        call_count[0] += 1
+        return httpx.Response(
+            400, json={"meta": {"error": {"message": "invalid model"}}}
+        )
+
+    respx.post(TARGET_URL).mock(side_effect=_once)
+
+    resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert resp.status_code == 400
+    assert call_count[0] == 1
+
+
 # ---------------------------------------------------------------------------
 # 10. Tool calling
 # ---------------------------------------------------------------------------
