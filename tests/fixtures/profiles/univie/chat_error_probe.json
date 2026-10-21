@@ -1,0 +1,16 @@
+{
+  "status": 400,
+  "body": {
+    "message": "API request failed",
+    "meta": {
+      "error": {
+        "internalErrorCode": 400,
+        "message": "API Client Error: Validation failed: Unsupported model '__bridge_probe_invalid_model__'"
+      }
+    },
+    "method": "POST",
+    "path": "/api/v1/llm/chat",
+    "success": false,
+    "timestamp": "2026-10-21T17:39:21.680049+00:00Z"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "data": {
+    "toolCalls": [
+      {
+        "id": "fixture-call",
+        "function": {
+          "name": "lookup",
+          "arguments": "{\"query\":\"fixture\"}"
+        }
+      }
+    ],
+    "usage": {
+      "promptTokens": 12,
+      "completionTokens": 4,
+      "totalTokens": 16
+    }
+  },
+  "id": "fixture-tool-response",
+  "model": "gpt-4o"
+}

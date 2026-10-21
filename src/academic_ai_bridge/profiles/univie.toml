@@ -1,0 +1,46 @@
+name = "univie"
+# Source: u:ai API documentation (same API as oeaw, different host).
+base_url = "https://univie-api.academic-ai.at"
+chat_path = "/api/v1/llm/chat"
+models_path = "/api/v1/llm/models"
+response_schema = "univie"
+
+# Verified against the live API on 2026-10-21 (identical to the oeaw profile).
+# Later patterns override earlier ones. temperature is unsupported for
+# gpt-5.2/gpt-5.5/claude-opus-4-6 unless reasoningEffort is "none".
+[capabilities.default]
+supports_reasoning_effort = false
+reasoning_effort_values = []
+supports_temperature = true
+supports_max_completion_tokens = false
+
+[capabilities.models."gpt-5*"]
+supports_reasoning_effort = true
+reasoning_effort_values = ["low", "medium", "high"]
+supports_max_completion_tokens = true
+
+[capabilities.models."o3*"]
+supports_reasoning_effort = true
+reasoning_effort_values = ["low", "medium", "high"]
+supports_max_completion_tokens = true
+
+[capabilities.models."gpt-5.2"]
+reasoning_effort_values = ["none", "low", "medium", "high"]
+supports_temperature = false
+
+[capabilities.models."gpt-5.5"]
+reasoning_effort_values = ["none", "low", "medium", "high"]
+supports_temperature = false
+
+[capabilities.models."gemini-3*"]
+supports_reasoning_effort = true
+reasoning_effort_values = ["low", "medium", "high"]
+
+[capabilities.models."claude-opus-4-8"]
+supports_reasoning_effort = true
+reasoning_effort_values = ["low", "medium", "high"]
+
+[capabilities.models."claude-opus-4-6"]
+supports_reasoning_effort = true
+reasoning_effort_values = ["none", "low", "medium", "high"]
+supports_temperature = false

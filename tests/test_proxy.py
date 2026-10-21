@@ -35,6 +35,7 @@ import unittest.mock
 import pytest
 import respx
 import httpx
+from pathlib import Path
 from fastapi.testclient import TestClient
 from typing import Dict, Any
 
@@ -46,18 +47,11 @@ _main.CLIENT_SECRET = "test-secret"
 _main.API_KEY = ""  # disable the bearer-token gate for all non-auth tests
 
 
-@pytest.fixture(autouse=True)
-def _reset_temperature_rejecting_models():
-    """The bridge learns per-model temperature rejections at runtime — clear
-    that module-level cache between tests so it can't leak across them."""
-    _main._TEMPERATURE_REJECTING_MODELS.clear()
-    yield
-    _main._TEMPERATURE_REJECTING_MODELS.clear()
-
-
 from academic_ai_bridge.main import (  # noqa: E402
     app,
     TARGET_URL,
+    MODELS_URL,
+    UpstreamResponse,
     _parse_tool_calls_from_content,
     _normalize_roles,
     _merge_consecutive_roles,
@@ -146,9 +140,9 @@ def test_happy_path_maps_schema():
 
 @respx.mock
 def test_missing_optional_fields_use_defaults():
-    """finishReason defaults to 'stop' and usage defaults to zeros when absent."""
+    """An omitted finish reason defaults without inventing usage counters."""
     respx.post(TARGET_URL).mock(
-        return_value=httpx.Response(200, json={"data": {"content": "OK"}})
+        return_value=httpx.Response(200, json={"data": {"content": "OK", "usage": {}}})
     )
 
     resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
@@ -156,11 +150,7 @@ def test_missing_optional_fields_use_defaults():
     assert resp.status_code == 200
     body = resp.json()
     assert body["choices"][0]["finish_reason"] == "stop"
-    assert body["usage"] == {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-    }
+    assert body["usage"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +191,40 @@ def test_payload_forwarded():
     assert sent["temperature"] == 0.3
 
 
+@respx.mock
+def test_unset_parameters_are_omitted_from_upstream_payload():
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    with unittest.mock.patch.dict(
+        "os.environ", {"AAI_BRIDGE_MAX_COMPLETION_TOKENS": ""}
+    ):
+        response = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert response.status_code == 200
+    sent = json.loads(route.calls.last.request.content)
+    assert "temperature" not in sent
+    assert "reasoningEffort" not in sent
+    assert "maxCompletionTokens" not in sent
+
+
+@respx.mock
+def test_explicit_reasoning_effort_is_forwarded():
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    response = CLIENT.post(
+        "/v1/chat/completions",
+        json={**MINIMAL_REQUEST, "model": "gpt-5", "reasoning_effort": "high"},
+    )
+
+    assert response.status_code == 200
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["reasoningEffort"] == "high"
+
+
 # ---------------------------------------------------------------------------
 # 4. Upstream 4xx → same status code
 # ---------------------------------------------------------------------------
@@ -227,7 +251,7 @@ def test_upstream_401_raises_401():
         resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
 
     assert resp.status_code == 401
-    assert "University API error" in resp.json()["detail"]
+    assert resp.text == "Unauthorized"
 
 
 @respx.mock
@@ -268,18 +292,18 @@ def test_upstream_503_raises_503():
 
 
 # ---------------------------------------------------------------------------
-# 6. Network / unexpected error → 500
+# 6. Network error → 502
 # ---------------------------------------------------------------------------
 
 
 @respx.mock
-def test_network_error_raises_500():
-    """A network-level error (e.g. DNS failure) becomes HTTP 500."""
+def test_network_error_raises_502():
+    """A network-level upstream error becomes HTTP 502."""
     respx.post(TARGET_URL).mock(side_effect=httpx.ConnectError("unreachable"))
 
     resp = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
 
-    assert resp.status_code == 500
+    assert resp.status_code == 502
 
 
 # ---------------------------------------------------------------------------
@@ -395,24 +419,15 @@ def test_non_retryable_400_surfaces_immediately():
     assert call_count[0] == 1  # no retry
 
 
-TEMPERATURE_REASONING_CONFLICT_RESPONSE: Dict[str, Any] = {
-    "message": "API request failed",
-    "meta": {
-        "error": {
-            "internalErrorCode": 400,
-            "message": (
-                "API Client Error: Validation failed: Field 'temperature' for "
-                "model 'claude-opus-4-6' is only supported when reasoningEffort "
-                "is 'none' (adaptive thinking / reasoning modes ignore temperature)"
-            ),
-        }
-    },
-    "success": False,
-}
+TEMPERATURE_REASONING_CONFLICT_RESPONSE: Dict[str, Any] = json.loads(
+    (
+        Path(__file__).parent / "fixtures" / "profiles" / "oeaw" / "chat_error_400.json"
+    ).read_text()
+)
 
 
 @respx.mock
-def test_temperature_reasoning_conflict_retried_without_temperature():
+def test_temperature_reasoning_conflict_retried_only_with_opt_in():
     """Reasoning models (e.g. claude-opus-4-6) reject 'temperature' when
     reasoningEffort is omitted; the bridge should drop temperature and retry
     once rather than surfacing the 400 to the client."""
@@ -426,7 +441,12 @@ def test_temperature_reasoning_conflict_retried_without_temperature():
 
     resp = CLIENT.post(
         "/v1/chat/completions",
-        json={**MINIMAL_REQUEST, "model": "claude-opus-4-6"},
+        json={
+            **MINIMAL_REQUEST,
+            "model": "future-reasoning-model",
+            "temperature": 0.7,
+        },
+        headers={"X-Bridge-Allow-Param-Fallback": "1"},
     )
 
     assert resp.status_code == 200
@@ -438,35 +458,200 @@ def test_temperature_reasoning_conflict_retried_without_temperature():
     assert "temperature" not in retry_sent
 
 
-def test_temperature_conflict_learned_skips_retry_next_time():
-    """Once a model has been observed to reject 'temperature', later requests
-    for that model omit it up front — a single upstream call, not two."""
-    with respx.mock:
-        respx.post(TARGET_URL).mock(
-            side_effect=[
-                httpx.Response(400, json=TEMPERATURE_REASONING_CONFLICT_RESPONSE),
-                httpx.Response(200, json=UNIVERSITY_RESPONSE),
-            ]
-        )
-        first_resp = CLIENT.post(
-            "/v1/chat/completions",
-            json={**MINIMAL_REQUEST, "model": "claude-opus-4-6"},
-        )
-        assert first_resp.status_code == 200
+@respx.mock
+def test_temperature_conflict_is_not_retried_without_opt_in():
+    """Without explicit permission, the original upstream 400 is returned."""
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(400, json=TEMPERATURE_REASONING_CONFLICT_RESPONSE)
+    )
 
-    with respx.mock:
-        route = respx.post(TARGET_URL).mock(
-            return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    response = CLIENT.post(
+        "/v1/chat/completions",
+        json={
+            **MINIMAL_REQUEST,
+            "model": "future-reasoning-model",
+            "temperature": 0.7,
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json() == TEMPERATURE_REASONING_CONFLICT_RESPONSE
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_raw_mode_reports_sent_payload_and_unmodified_upstream_response():
+    raw_upstream_response = {
+        **UNIVERSITY_RESPONSE,
+        "id": "upstream-id",
+        "model": "upstream-model",
+    }
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=raw_upstream_response)
+    )
+
+    response = CLIENT.post(
+        "/v1/chat/completions",
+        json={**MINIMAL_REQUEST, "temperature": 0.25},
+        headers={"X-Bridge-Raw": "1"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-bridge-version"] == _main.BRIDGE_VERSION
+    assert response.headers["x-bridge-profile"] == "oeaw"
+    raw = response.json()["x_upstream"]
+    sent = json.loads(route.calls.last.request.content)
+    assert raw["request"] == sent
+    assert raw["response"] == raw_upstream_response
+    assert raw["url"] == TARGET_URL
+    assert raw["status"] == 200
+    assert response.json()["id"] == "upstream-id"
+    assert response.json()["model"] == "upstream-model"
+    assert "X-Client-ID" not in json.dumps(raw)
+    assert "X-Client-Secret" not in json.dumps(raw)
+
+
+@respx.mock
+def test_missing_required_upstream_field_returns_schema_mismatch_502():
+    raw_response = {"data": {"usage": {"promptTokens": 2}}}
+    respx.post(TARGET_URL).mock(return_value=httpx.Response(200, json=raw_response))
+
+    response = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert response.status_code == 502
+    assert response.json()["error"] == "upstream_schema_mismatch"
+    assert response.json()["raw"] == raw_response
+
+
+@respx.mock
+def test_missing_upstream_usage_returns_schema_mismatch_502():
+    raw_response = {"data": {"content": "No usage field"}}
+    respx.post(TARGET_URL).mock(return_value=httpx.Response(200, json=raw_response))
+
+    response = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert response.status_code == 502
+    assert response.json()["error"] == "upstream_schema_mismatch"
+    assert response.json()["raw"] == raw_response
+
+
+@respx.mock
+def test_invalid_upstream_json_returns_schema_mismatch_502():
+    respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(
+            200, content=b"{not json", headers={"content-type": "application/json"}
         )
-        second_resp = CLIENT.post(
+    )
+
+    response = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert response.status_code == 502
+    assert response.json()["error"] == "upstream_schema_mismatch"
+    assert response.json()["raw"] == {"body": "{not json"}
+
+
+@respx.mock
+def test_usage_preserves_all_upstream_token_counters():
+    raw_usage = {
+        "promptTokens": 10,
+        "completionTokens": 5,
+        "reasoningTokens": 2,
+        "promptTokensDetails": {"cachedTokens": 4},
+    }
+    response_body = {"data": {"content": "Done", "usage": raw_usage}}
+    respx.post(TARGET_URL).mock(return_value=httpx.Response(200, json=response_body))
+
+    response = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert response.status_code == 200
+    assert response.json()["usage"] == {
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "reasoning_tokens": 2,
+        "prompt_tokens_details": {"cached_tokens": 4},
+    }
+
+
+@respx.mock
+def test_raw_mode_marks_unparseable_tool_call():
+    upstream_response = {"data": {"content": '{"tool_calls": invalid}', "usage": {}}}
+    respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=upstream_response)
+    )
+
+    response = CLIENT.post(
+        "/v1/chat/completions",
+        json={**MINIMAL_REQUEST, "tools": [TOOL_DEFINITION]},
+        headers={"X-Bridge-Raw": "1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["x_upstream"]["tool_parse_error"]
+    assert response.headers["x-bridge-tool-prompt-version"] == "v1"
+
+
+@pytest.mark.parametrize("fixture_name", ["chat_success.json", "chat_tool.json"])
+def test_oeaw_contract_fixtures_validate(fixture_name):
+    fixture_path = (
+        Path(__file__).parent / "fixtures" / "profiles" / "oeaw" / fixture_name
+    )
+    UpstreamResponse.model_validate(json.loads(fixture_path.read_text()))
+
+
+@respx.mock
+def test_bridge_info_includes_profile_capabilities_and_models():
+    respx.get(MODELS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"data": [{"modelName": "gpt-5"}, {"modelName": "gemini-2.5-pro"}]},
+        )
+    )
+
+    response = CLIENT.get("/v1/bridge/info")
+
+    assert response.status_code == 200
+    assert response.headers["x-bridge-profile"] == "oeaw"
+    info = response.json()
+    assert info["profile"] == "oeaw"
+    by_model = {model["id"]: model["capabilities"] for model in info["models"]}
+    assert by_model["gpt-5"]["supports_max_completion_tokens"] is True
+    assert by_model["gemini-2.5-pro"]["supports_reasoning_effort"] is False
+
+
+def test_univie_profile_loads_with_endpoint_overrides(monkeypatch):
+    monkeypatch.setenv("AAI_BRIDGE_BASE_URL", "https://univie.example")
+    monkeypatch.setenv("AAI_BRIDGE_TARGET_URL", "https://univie.example/chat")
+    monkeypatch.setenv("AAI_BRIDGE_MODELS_URL", "https://univie.example/models")
+
+    profile = _main._load_profile("univie")
+
+    assert profile.name == "univie"
+    assert profile.base_url == "https://univie.example"
+    assert (
+        profile.capabilities_for("unknown-model")["supports_reasoning_effort"] is False
+    )
+    assert profile.capabilities_for("gpt-5.2")["supports_temperature"] is False
+
+
+@respx.mock
+def test_client_max_completion_tokens_override_environment():
+    route = respx.post(TARGET_URL).mock(
+        return_value=httpx.Response(200, json=UNIVERSITY_RESPONSE)
+    )
+
+    with unittest.mock.patch.dict(
+        "os.environ", {"AAI_BRIDGE_MAX_COMPLETION_TOKENS": "8000"}
+    ):
+        response = CLIENT.post(
             "/v1/chat/completions",
-            json={**MINIMAL_REQUEST, "model": "claude-opus-4-6"},
+            json={**MINIMAL_REQUEST, "model": "gpt-5", "max_completion_tokens": 512},
+            headers={"X-Bridge-Raw": "1"},
         )
 
-        assert second_resp.status_code == 200
-        assert route.call_count == 1
-        sent = json.loads(route.calls[0].request.content)
-        assert "temperature" not in sent
+    assert response.status_code == 200
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["maxCompletionTokens"] == 512
+    assert response.json()["x_upstream"]["request"]["maxCompletionTokens"] == 512
 
 
 @respx.mock
@@ -530,7 +715,8 @@ def test_tool_call_response_snake_case_key():
                         "arguments": '{"location": "Graz"}',
                     },
                 }
-            ]
+            ],
+            "usage": {},
         }
     }
     respx.post(TARGET_URL).mock(return_value=httpx.Response(200, json=snake_response))
@@ -619,6 +805,7 @@ def test_streaming_tool_call_no_think_wrapper():
     resp = CLIENT.post(
         "/v1/chat/completions",
         json={**MINIMAL_REQUEST, "stream": True, "tools": [TOOL_DEFINITION]},
+        headers={"X-Bridge-Raw": "1"},
     )
 
     assert resp.status_code == 200
@@ -643,6 +830,8 @@ def test_streaming_tool_call_no_think_wrapper():
         (e for e in events if e["choices"][0]["finish_reason"] == "tool_calls"), None
     )
     assert finish_event is not None
+    assert finish_event["x_upstream"]["response"] == UNIVERSITY_TOOL_CALL_RESPONSE
+    assert finish_event["usage"]["total_tokens"] == 60
 
 
 # ---------------------------------------------------------------------------
@@ -845,3 +1034,36 @@ def test_mistral_model_does_not_send_max_completion_tokens():
 
     sent = json.loads(route.calls.last.request.content)
     assert "maxCompletionTokens" not in sent
+
+
+def test_univie_profile_defaults_to_u_ai_endpoint(monkeypatch):
+    for name in (
+        "AAI_BRIDGE_BASE_URL",
+        "AAI_BRIDGE_TARGET_URL",
+        "AAI_BRIDGE_MODELS_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    profile = _main._load_profile("univie")
+
+    assert profile.base_url == "https://univie-api.academic-ai.at"
+    assert profile.capabilities_for("claude-opus-4-6")["supports_temperature"] is False
+    assert profile.capabilities_for("gpt-4o")["supports_max_completion_tokens"] is False
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("upstream", "expected"),
+    [("STOP", "stop"), ("MAX_TOKENS", "length"), ("length", "length"), (None, "stop")],
+)
+def test_finish_reason_is_normalized(upstream, expected):
+    data = {**UNIVERSITY_RESPONSE["data"]}
+    if upstream is None:
+        data.pop("finishReason", None)
+    else:
+        data["finishReason"] = upstream
+    respx.post(TARGET_URL).mock(return_value=httpx.Response(200, json={"data": data}))
+
+    response = CLIENT.post("/v1/chat/completions", json=MINIMAL_REQUEST)
+
+    assert response.json()["choices"][0]["finish_reason"] == expected

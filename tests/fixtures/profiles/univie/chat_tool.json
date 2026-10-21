@@ -1,0 +1,18 @@
+{
+  "data": {
+    "content": "```json\n{\"tool_calls\":[{\"name\":\"lookup\",\"arguments\":{\"query\":\"probe\"}}]}\n```",
+    "finishReason": "stop",
+    "model": "gpt-4o",
+    "role": "assistant",
+    "usage": {
+      "completionTokens": 20,
+      "promptTokens": 217,
+      "totalTokens": 237
+    }
+  },
+  "message": "Chat completion created successfully",
+  "method": "POST",
+  "path": "/api/v1/llm/chat",
+  "success": true,
+  "timestamp": "2026-10-21T17:39:21.430221+00:00Z"
+}

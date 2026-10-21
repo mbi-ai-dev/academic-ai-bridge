@@ -26,33 +26,45 @@ uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
 ## Running locally
 
 ```bash
-# No server-side credentials needed — start the server directly
+# Configure AAI_BRIDGE_CLIENT_ID / AAI_BRIDGE_CLIENT_SECRET, then start the server
 uv run bridge
 ```
 
-The server listens on `0.0.0.0:8000` by default.
+The server listens on `0.0.0.0:8000`.
 
 ## Running with a container
 
 ```bash
 # Build
-buildah build --file Containerfile -t mbi-academic-ai-bridge .
-# or: docker build --file Containerfile -t mbi-academic-ai-bridge .
+buildah build --file Containerfile -t registry.cern.ch/mbi-vienna/aai-bridge .
+# or: docker build --file Containerfile -t registry.cern.ch/mbi-vienna/aai-bridge .
 
 # Run
-podman run --rm -p 8000:8000 mbi-academic-ai-bridge
+podman run --rm --env-file .env -p 8000:8000 registry.cern.ch/mbi-vienna/aai-bridge
 ```
 
-Pre-built images are published to `registry.cern.ch/mbi-vienna/mbi-academic-ai-bridge` on every push to `main` and on every version tag.
+Pre-built images are published to `registry.cern.ch/mbi-vienna/aai-bridge` on every push to `main` and on every version tag.
+
+Create `.env` from `env.example` and set the deployment credentials before running the container. Keep `.env` out of version control.
+
+To check an upstream API contract against its fixture, set the profile credentials and run `uv run python scripts/probe_upstream.py`. Review changes before recording new fixtures with `--record`. The University of Vienna profile can be probed when its endpoint and credentials are available.
 
 ## Configuration
 
-The bridge is stateless — it has **no server-side secrets**. Every caller supplies their own university credentials on each request. The only knob available via the environment is the bind address:
+The deployment holds its upstream Academic AI credentials in environment variables. Callers never supply these credentials. Configure one profile per deployment:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `HOST` | `0.0.0.0` | Interface to listen on |
-| `PORT` | `8000` | Port to listen on |
+| `AAI_BRIDGE_PROFILE` | `oeaw` | Packaged upstream profile (`oeaw` or `univie`) |
+| `AAI_BRIDGE_BASE_URL` | Profile URL | Optional upstream override |
+| `AAI_BRIDGE_TARGET_URL` | Profile chat endpoint | Optional chat endpoint override |
+| `AAI_BRIDGE_MODELS_URL` | Profile model endpoint | Optional models endpoint override |
+| `AAI_BRIDGE_CLIENT_ID` | *(required)* | Upstream client ID |
+| `AAI_BRIDGE_CLIENT_SECRET` | *(required)* | Upstream client secret |
+| `AAI_BRIDGE_API_KEY` | *(unset)* | Optional gateway bearer token |
+| `AAI_BRIDGE_MAX_COMPLETION_TOKENS` | *(unset)* | Default token limit, overridden by a client's value |
+
+The application listens on `0.0.0.0:8000`. Endpoint URLs can also be overridden with `AAI_BRIDGE_TARGET_URL` and `AAI_BRIDGE_MODELS_URL`.
 
 ## Code quality
 
@@ -89,17 +101,17 @@ The `quadlet/` directory contains a Podman Quadlet unit for running the bridge a
 
 ```bash
 mkdir -p ~/.config/containers/systemd/
-cp quadlet/mbi-bridge.container ~/.config/containers/systemd/
+cp quadlet/aai-bridge.container ~/.config/containers/systemd/
 systemctl --user daemon-reload
-systemctl --user start mbi-bridge.service
+systemctl --user start aai-bridge.service
 ```
 
 ### Useful commands
 
 ```bash
-systemctl --user status mbi-bridge.service
-journalctl --user -u mbi-bridge.service -f
-systemctl --user restart mbi-bridge.service
+systemctl --user status aai-bridge.service
+journalctl --user -u aai-bridge.service -f
+systemctl --user restart aai-bridge.service
 ```
 
 The container binds to `127.0.0.1:8000` only — it is not reachable from the outside directly. Point your Cloudflare Tunnel at `http://localhost:8000`.
@@ -109,7 +121,7 @@ The container binds to `127.0.0.1:8000` only — it is not reachable from the ou
 ```bash
 # Enable linger so the user service survives logout
 loginctl enable-linger "$USER"
-systemctl --user enable mbi-bridge.service
+systemctl --user enable aai-bridge.service
 ```
 
 ## Releasing

@@ -1,0 +1,9 @@
+You have access to the following tools. Use them when needed to answer the user's request.
+
+{tool_schemas}
+
+When you want to call a tool, respond with ONLY this JSON block and nothing else:
+```json
+{{"tool_calls": [{{"name": "<tool_name>", "arguments": {{...}}}}]}}
+```
+When you have enough information to answer directly, respond in plain text without any JSON block.

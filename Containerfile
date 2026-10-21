@@ -23,6 +23,6 @@ WORKDIR /app
 COPY --from=build /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=build /usr/local/bin/bridge /usr/local/bin/bridge
 
-EXPOSE 5001
+EXPOSE 8000
 
 CMD ["bridge"]

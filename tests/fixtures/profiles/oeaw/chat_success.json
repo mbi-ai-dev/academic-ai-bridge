@@ -1,0 +1,15 @@
+{
+  "data": {
+    "content": "Fixture response",
+    "finishReason": "stop",
+    "usage": {
+      "promptTokens": 8,
+      "completionTokens": 3,
+      "totalTokens": 11,
+      "reasoningTokens": 1,
+      "cachedPromptTokens": 4
+    }
+  },
+  "id": "fixture-upstream-id",
+  "model": "gpt-4o"
+}

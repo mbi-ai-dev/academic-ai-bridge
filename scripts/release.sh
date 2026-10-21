@@ -102,7 +102,8 @@ fi
 echo "==> Releasing $TAG"
 
 # ── Bump version in pyproject.toml ───────────────────────────────────────────
-sed -i '' "s/^version = \".*\"/version = \"${VERSION}\"/" pyproject.toml
+sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" pyproject.toml
+rm pyproject.toml.bak
 
 # Sync uv lockfile
 uv lock
@@ -126,4 +127,4 @@ echo "==> Pushing branch and tag"
 git push --atomic origin "$(git rev-parse --abbrev-ref HEAD)" "$TAG"
 
 echo ""
-echo "Done. CI will build and push registry.cern.ch/mbi-vienna/mbi-academic-ai-bridge:${TAG}"
+echo "Done. CI will build and push registry.cern.ch/mbi-vienna/aai-bridge:${TAG}"

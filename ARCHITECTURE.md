@@ -8,7 +8,7 @@ OpenCode / any OpenAI-compatible client
         │  POST /v1/chat/completions
         │  Authorization: Bearer <bridge-api-key>
         ▼
-academic-ai-bridge   (this service, port 5001)
+academic-ai-bridge   (this service, port 8000)
         │
         │  POST /api/v1/llm/chat
         │  X-Client-ID / X-Client-Secret  (fixed, from AAI_BRIDGE_CLIENT_ID / AAI_BRIDGE_CLIENT_SECRET)
@@ -53,9 +53,21 @@ Liveness probe. Returns `{"status": "ok"}`. Used by the container health check a
 
 Fetches the model list from the upstream API and converts it to the OpenAI `/v1/models` format. Clients use this to populate their model selector.
 
+### `GET /v1/bridge/info`
+
+Returns the bridge version, active upstream profile and base URL, version of the emulated tool prompt, and the upstream model list annotated with profile capabilities. The endpoint uses the deployment's upstream credentials.
+
 ### `POST /v1/chat/completions`
 
 Main inference endpoint. Accepts the full OpenAI chat completions request body and returns an OpenAI-compatible response. Supports non-streaming and streaming (`"stream": true`) modes, and tool calling.
+
+The bridge forwards `temperature`, `reasoning_effort`, and `max_completion_tokens` only when supplied by the caller. `AAI_BRIDGE_MAX_COMPLETION_TOKENS` is used only as a profile-supported fallback, and an explicitly supplied client value takes precedence. A parameter rejected by a profile is reported as a `400`.
+
+For an explicitly permitted temperature fallback, callers may send `X-Bridge-Allow-Param-Fallback: 1`. Without this header, a parameter-related upstream `400` is returned with its original status and response body.
+
+Sending `X-Bridge-Raw: 1` adds an `x_upstream` response field with the profile, endpoint URL, actual credential-free upstream payload, upstream response, status, and duration. For streaming calls, this object is included in the final SSE chunk. Failed prompt-injected tool-call parsing is included as `tool_parse_error`. Every response includes `X-Bridge-Version` and `X-Bridge-Profile`; calls that emulate tools also include `X-Bridge-Tool-Prompt-Version`.
+
+Successful chat responses are validated against the selected profile's schema before translation. A mismatch returns `502` with `error: upstream_schema_mismatch` and the raw response.
 
 ---
 
@@ -136,13 +148,17 @@ The upstream timeout defaults to **300 seconds** (5 minutes), which is sufficien
 
 ## Configuration reference
 
-| Variable                      | Default                        | Description                                                         |
-| ----------------------------- | ------------------------------ | ------------------------------------------------------------------- |
-| `AAI_BRIDGE_BASE_URL`         | production URL                 | Base URL of the upstream API                                        |
-| `AAI_BRIDGE_TARGET_URL`       | `<BASE_URL>/api/v1/llm/chat`   | Chat endpoint                                                       |
-| `AAI_BRIDGE_MODELS_URL`       | `<BASE_URL>/api/v1/llm/models` | Models endpoint                                                     |
-| `AAI_BRIDGE_CLIENT_ID`        | *(required)*                   | Fixed upstream client ID, set at deployment time                    |
-| `AAI_BRIDGE_CLIENT_SECRET`    | *(required)*                   | Fixed upstream client secret, set at deployment time                |
-| `AAI_BRIDGE_API_KEY`          | *(unset)*                      | Gateway key; when set all requests must supply it as a bearer token |
-| `AAI_BRIDGE_UPSTREAM_TIMEOUT` | `300`                          | Upstream response timeout in seconds                                |
-| `AAI_BRIDGE_DEBUG`            | *(unset)*                      | Set to `1` or `true` to log full request/response payloads         |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AAI_BRIDGE_PROFILE` | `oeaw` | Profile name from the packaged `profiles/` directory |
+| `AAI_BRIDGE_BASE_URL` | Profile URL | Optional upstream base URL override |
+| `AAI_BRIDGE_TARGET_URL` | `<BASE_URL><chat_path>` | Optional chat endpoint override |
+| `AAI_BRIDGE_MODELS_URL` | `<BASE_URL><models_path>` | Optional model-list endpoint override |
+| `AAI_BRIDGE_CLIENT_ID` | *(required)* | Fixed upstream client ID, set at deployment time |
+| `AAI_BRIDGE_CLIENT_SECRET` | *(required)* | Fixed upstream client secret, set at deployment time |
+| `AAI_BRIDGE_API_KEY` | *(unset)* | Gateway key; when set all requests must supply it as a bearer token |
+| `AAI_BRIDGE_MAX_COMPLETION_TOKENS` | *(unset)* | Profile-supported max-token default, used only when the client did not set one |
+| `AAI_BRIDGE_UPSTREAM_TIMEOUT` | `300` | Upstream response timeout in seconds |
+| `AAI_BRIDGE_DEBUG` | *(unset)* | Set to `1` or `true` to log request/response payloads |
+
+Each deployment selects one profile. Profile model patterns and their capabilities are stored in TOML files shipped with the package. The `univie` profile targets `https://univie-api.academic-ai.at`. Both profiles carry per-model capabilities verified against the live APIs on 2026-10-21 (they were identical); re-verify when the model list changes.

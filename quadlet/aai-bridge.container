@@ -6,9 +6,8 @@
 # Installation (rootless, per-user):
 #   mkdir -p ~/.config/containers/systemd/
 #   cp quadlet/aai-bridge.container ~/.config/containers/systemd/
-#.  cp quadlet/aai-bridge.secrets.example /run/secrets/aai-bridge.secrets
+#   cp quadlet/aai-bridge.secrets.example /run/secrets/aai-bridge.secrets
 #   systemctl --user daemon-reload
-#   systemctl --user start aai-bridge.service
 #   systemctl --user start aai-bridge.service
 #
 # The generated systemd unit name is:  aai-bridge.service
@@ -27,12 +26,9 @@ Wants=network-online.target
 [Container]
 Image=registry.cern.ch/mbi-vienna/aai-bridge:latest
 ContainerName=aai-bridge
-Image=registry.cern.ch/mbi-vienna/aai-bridge:latest
-ContainerName=aai-bridge
 
-# Upstream LLM API endpoint — override here if the URL ever changes
-# Environment=AAI_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
-# Environment=AAI_BRIDGE_TARGET_URL=https://ca-backend-oeawai-prod.mangoisland-0cb63bf1.swedencentral.azurecontainerapps.io/api/v1/llm/chat
+# One upstream profile per deployment
+# Environment=AAI_BRIDGE_PROFILE=oeaw
 
 # Load sensitive keys from a local file on the host
 # This file should contain the optional bearer token gate
@@ -48,7 +44,7 @@ EnvironmentFile=/run/secrets/aai-bridge.secrets
 # Environment=ACADEMIC_BRIDGE_DEBUG=true
 
 # Bind only to localhost — Cloudflare Tunnel connects to this port locally
-PublishPort=127.0.0.1:5001:5001
+PublishPort=127.0.0.1:8000:8000
 
 # Pull the latest image on every service start
 Pull=newer
@@ -74,7 +70,7 @@ ReadOnly=true
 Tmpfs=/tmp
 
 # Health check — poll the /health endpoint using the bundled Python interpreter
-HealthCmd=python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')"
+HealthCmd=python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
 HealthInterval=30s
 HealthTimeout=5s
 HealthRetries=3

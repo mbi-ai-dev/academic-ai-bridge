@@ -198,5 +198,5 @@ release:
           url: "https://gitlab.cern.ch/api/v4/projects/$CI_PROJECT_ID/packages/pypi/simple/academic-ai-bridge"
           link_type: package
         - name: "Container image $CI_COMMIT_TAG"
-          url: "https://registry.cern.ch/mbi-vienna/academic-ai-bridge"
+          url: "https://registry.cern.ch/mbi-vienna/aai-bridge"
           link_type: other

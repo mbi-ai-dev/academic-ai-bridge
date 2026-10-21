@@ -1,0 +1,10 @@
+{
+  "message": "API request failed",
+  "meta": {
+    "error": {
+      "internalErrorCode": 400,
+      "message": "API Client Error: Validation failed: Field 'temperature' is only supported when reasoningEffort is 'none'"
+    }
+  },
+  "success": false
+}

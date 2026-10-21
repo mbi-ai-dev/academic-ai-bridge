@@ -1,0 +1,297 @@
+{
+  "data": [
+    {
+      "contextWindow": 1048576,
+      "costs": [
+        {
+          "cost": 0.009,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.0015,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "gemini-3.5-flash",
+      "outputTokenLimit": 65535
+    },
+    {
+      "contextWindow": 1000000,
+      "costs": [
+        {
+          "cost": 0.025,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.005,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "claude-opus-4-8",
+      "outputTokenLimit": 128000
+    },
+    {
+      "contextWindow": 400000,
+      "costs": [
+        {
+          "cost": 0.0022,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.00028,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "gpt-5-mini",
+      "outputTokenLimit": 128000
+    },
+    {
+      "contextWindow": 400000,
+      "costs": [
+        {
+          "cost": 0.011,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.00138,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "gpt-5",
+      "outputTokenLimit": 128000
+    },
+    {
+      "contextWindow": 1048576,
+      "costs": [
+        {
+          "cost": 0.002,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.018,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.004,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.012,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "gemini-3.1-pro-preview",
+      "outputTokenLimit": 65535
+    },
+    {
+      "contextWindow": 400000,
+      "costs": [
+        {
+          "cost": 0.00175,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.014,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "gpt-5.2",
+      "outputTokenLimit": 128000
+    },
+    {
+      "contextWindow": 200000,
+      "costs": [
+        {
+          "cost": 0.003,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.006,
+          "costType": "per_request"
+        },
+        {
+          "cost": 0.01,
+          "costType": "per_request"
+        },
+        {
+          "cost": 0.014,
+          "costType": "per_request"
+        },
+        {
+          "cost": 0.015,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "sonar-pro",
+      "outputTokenLimit": 8192
+    },
+    {
+      "contextWindow": 400000,
+      "costs": [
+        {
+          "cost": 6e-05,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.00044,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "gpt-5-nano",
+      "outputTokenLimit": 128000
+    },
+    {
+      "contextWindow": 128000,
+      "costs": [
+        {
+          "cost": 0.006,
+          "costType": "per_request"
+        },
+        {
+          "cost": 0.014,
+          "costType": "per_request"
+        },
+        {
+          "cost": 0.01,
+          "costType": "per_request"
+        },
+        {
+          "cost": 0.002,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.008,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "sonar-reasoning-pro",
+      "outputTokenLimit": 4096
+    },
+    {
+      "contextWindow": 128000,
+      "costs": [
+        {
+          "cost": 0.011,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.00275,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "gpt-4o",
+      "outputTokenLimit": 16384
+    },
+    {
+      "contextWindow": 1050000,
+      "costs": [
+        {
+          "cost": 0.0495,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.011,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.033,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.0055,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "gpt-5.5",
+      "outputTokenLimit": 128000
+    },
+    {
+      "contextWindow": 1048576,
+      "costs": [
+        {
+          "cost": 0.015,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.01,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.0025,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.00125,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "gemini-2.5-pro",
+      "outputTokenLimit": 65535
+    },
+    {
+      "contextWindow": 1048576,
+      "costs": [
+        {
+          "cost": 0.00025,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.0015,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "gemini-3.1-flash-lite",
+      "outputTokenLimit": 65535
+    },
+    {
+      "contextWindow": 256000,
+      "costs": [
+        {
+          "cost": 0.0005,
+          "costType": "input_tokens"
+        },
+        {
+          "cost": 0.0015,
+          "costType": "output_tokens"
+        }
+      ],
+      "modelName": "Mistral-Large-3",
+      "outputTokenLimit": 4096
+    },
+    {
+      "contextWindow": 200000,
+      "costs": [
+        {
+          "cost": 0.0088,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.0022,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "o3",
+      "outputTokenLimit": 100000
+    },
+    {
+      "contextWindow": 1000000,
+      "costs": [
+        {
+          "cost": 0.025,
+          "costType": "output_tokens"
+        },
+        {
+          "cost": 0.005,
+          "costType": "input_tokens"
+        }
+      ],
+      "modelName": "claude-opus-4-6",
+      "outputTokenLimit": 128000
+    }
+  ],
+  "message": "Models list retrieved successfully",
+  "method": "GET",
+  "path": "/api/v1/llm/models",
+  "success": true,
+  "timestamp": "2026-10-21T17:39:20.112406+00:00Z"
+}
