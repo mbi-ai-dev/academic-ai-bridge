@@ -1,6 +1,43 @@
 # Changelog
 
 All notable changes to mbi-academic-ai-bridge are documented here.
+## [0.4.0] — 2026-10-21
+
+### Bug Fixes
+
+- Replace deprecated event loop calls with asyncio.get_running_loop in proxy_chat ([`f86f265`](f86f2651d7bd74cf1ed0d53b3242963bd937130c))
+- Add type checks and logging for tool call parsing errors ([`8bb1e5a`](8bb1e5a6d52a674826375a909b282077d580e84d))
+- Update container name in academic-ai-bridge.container and improve usage instructions in pretty_log.py ([`e67563c`](e67563c57b4da1a7d6a0c0f2bb5b92c5a1cba376))
+- Normalize 'developer' role to 'system' and suppress <think> for tool-selection requests ([`97a1a52`](97a1a529d3b40548d7a70087b9c3d41305696401))
+- Log upstream error response body for easier debugging ([`c06e6a0`](c06e6a0a4336d0c4a0ac79e59cc6c97d19a194ac))
+- Fold system/developer messages into user role for upstream compatibility ([`850d6ef`](850d6ef222dfcf889d1a56207cd930a379c93d8e))
+- Correct the name of the container to aai-bridge ([`71c146a`](71c146a0c11c0440e7a06625988429e6624150f6))
+- Correct the name of the container to aai-bridge ([`d73c923`](d73c923d4ab59b6b0ea85bbbee26b7d60e7fe103))
+- Auto-retry without temperature on reasoning-model conflict; surface real upstream error in streaming ([`70ae085`](70ae085eb63ef761e7e582a549a88e47b5930ea9))
+
+### Documentation
+
+- Add verified model and capability table ([`87ec149`](87ec1493bc2ff914a3694a0fc36f02fad27eb817))
+- Track Fly.io deployment requirements ([`aeeb494`](aeeb494184be5a2b18e7c11da8b25d681ffa8934))
+
+### Features
+
+- Implement prompt-injected tool calling and message translation for upstream API ([`305d4cf`](305d4cf905b8399fc4d934c597dd759cb3f3162b))
+- Add MIT license and SPDX identifiers to source files ([`ad85b61`](ad85b61a8dff73b164570b2667d835786de0ea48))
+- Enhance proxy_chat to support native tool forwarding and improved message translation ([`73e55dc`](73e55dc72fc6dd0911777451cf75d381b4430143))
+- Add pretty_log script for enhanced JSON log output formatting ([`f1ddc31`](f1ddc31a3187a1baac66d6bfb4b5a5b5a55ccfd1))
+- Apply mods by R. Klugseder ([`a366cc6`](a366cc605ac0e313db336bb8ecf75abaff72c8eb))
+- Move to port 8000 ([`08754bc`](08754bc84c47ef09a83f052ab6036ab10019fd1c))
+- Profiles, provenance and upstream validation (VfGH-LLM-Studie) ([`da2a186`](da2a1863bb7cc1d8b7cff2d3c8144160169c233a))
+
+### Miscellaneous
+
+- Merge ([`0a9e493`](0a9e493e5bf78ad48d73e1b423547a371f52d98d))
+- Fix test procedure ([`5ba4922`](5ba492214f5a45238dab4f93645ef0e3f3e361af))
+
+### Performance
+
+- Learn per-model temperature rejection to avoid a doomed request every turn ([`22c8d97`](22c8d973441db022bd3e16b19cca8a511c10e3ee))
 ## [0.3.0] — 2026-04-08
 
 ### Bug Fixes
