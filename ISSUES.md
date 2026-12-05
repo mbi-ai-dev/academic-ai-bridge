@@ -19,16 +19,16 @@ covers the following:
   and user settings are not automatically carried over.
 - Verify Fly's request and proxy timeouts against upstream calls that may take
   up to 300 seconds, including long periods without streamed response data.
-- Verify Fly can pull the image from `registry.cern.ch`, and document how Fly
+- Verify Fly can pull the image from `ghcr.io` (public package), and document how Fly
   deployments are updated when a new image is published.
 - Decide whether to add Fly deployment to CI or keep deployment as an explicit
   manual step; no Fly deployment is currently configured in the pipeline.
 
 ### Container build and release behavior
 
-The GitLab pipeline builds and publishes the container image on every push to
+The GitHub Actions workflow builds and publishes the container image on every push to
 `main` (tagged `main`) and on every version tag. A version tag publishes the
-versioned image and aliases including `latest`, then the pipeline creates the
-GitLab release. Therefore, building the container is part of CI, but it is not
+versioned image and aliases including `latest`, then the workflow creates the
+GitHub release. Therefore, building the container is part of CI, but it is not
 exclusive to a formal release. The release script creates and pushes the
 version tag that triggers the release pipeline.
