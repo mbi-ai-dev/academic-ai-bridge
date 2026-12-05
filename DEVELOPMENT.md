@@ -13,7 +13,7 @@
 
 ```bash
 # Clone
-git clone https://gitlab.cern.ch/mbi-vienna/academic-ai-bridge.git
+git clone https://github.com/mbi-ai-dev/academic-ai-bridge.git
 cd academic-ai-bridge
 
 # Create virtual environment and install all dependencies
@@ -36,14 +36,14 @@ The server listens on `0.0.0.0:8000`.
 
 ```bash
 # Build
-buildah build --file Containerfile -t registry.cern.ch/mbi-vienna/aai-bridge .
-# or: docker build --file Containerfile -t registry.cern.ch/mbi-vienna/aai-bridge .
+buildah build --file Containerfile -t ghcr.io/mbi-ai-dev/academic-ai-bridge .
+# or: docker build --file Containerfile -t ghcr.io/mbi-ai-dev/academic-ai-bridge .
 
 # Run
-podman run --rm --env-file .env -p 8000:8000 registry.cern.ch/mbi-vienna/aai-bridge
+podman run --rm --env-file .env -p 8000:8000 ghcr.io/mbi-ai-dev/academic-ai-bridge
 ```
 
-Pre-built images are published to `registry.cern.ch/mbi-vienna/aai-bridge` on every push to `main` and on every version tag.
+Pre-built images for linux/amd64 and linux/arm64 are published to `ghcr.io/mbi-ai-dev/academic-ai-bridge` by GitHub Actions (`.github/workflows/ci.yml`) on every push to `main` and on every version tag.
 
 Create `.env` from `env.example` and set the deployment credentials before running the container. Keep `.env` out of version control.
 

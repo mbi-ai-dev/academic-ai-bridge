@@ -24,7 +24,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=registry.cern.ch/mbi-vienna/aai-bridge:latest
+Image=ghcr.io/mbi-ai-dev/academic-ai-bridge:latest
 ContainerName=aai-bridge
 
 # One upstream profile per deployment
