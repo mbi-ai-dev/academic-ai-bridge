@@ -1,6 +1,6 @@
 [project]
 name = "academic-ai-bridge"
-version = "0.4.0"
+version = "0.4.1"
 description = "OpenCode Academic Bridge — proxies OpenAI-compatible requests to the MBI/OEAW university LLM API"
 license = { text = "MIT" }
 requires-python = ">=3.12"

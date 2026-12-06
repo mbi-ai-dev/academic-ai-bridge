@@ -1,6 +1,15 @@
 # Changelog
 
 All notable changes to mbi-academic-ai-bridge are documented here.
+## [0.4.1] — 2026-12-06
+
+### CI/CD
+
+- Add GitHub Actions workflow with ghcr.io image ([`ca6467b`](ca6467b0a7416d92dfadff0e0b26158f0d074633))
+
+### Miscellaneous
+
+- Point docs, quadlet and release script to GitHub ([`9efb2de`](9efb2de33fbc7d56bafca443fdae0f78c03da41b))
 ## [0.4.0] — 2026-10-21
 
 ### Bug Fixes
